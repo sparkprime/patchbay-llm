@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Mapping
 from patchbay_llm.infer_engine.delta import (
     Delta,
     Finish,
+    SlotEnd,
     Stop,
     TextDelta,
     ThoughtDelta,
@@ -80,6 +81,9 @@ async def collect(stream: AsyncIterator[Delta]) -> Reply:
         if isinstance(delta, Finish):
             stop = delta.stop
             usage = delta.usage
+            continue
+
+        if isinstance(delta, SlotEnd):
             continue
 
         if delta.slot not in blocks:

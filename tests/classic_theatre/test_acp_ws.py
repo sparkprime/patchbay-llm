@@ -63,15 +63,15 @@ async def test_ws_roundtrip_initialize_session_new_unknown() -> None:
         lambda ws: ws_demo._handler(ws, engine),  # pylint: disable=protected-access
         "127.0.0.1",
         0,
-        subprotocols=[ws_demo.ACP_SUBPROTOCOL],
-        select_subprotocol=ws_demo._select_subprotocol,  # pylint: disable=protected-access
+        subprotocols=[ws_demo.ACP_SUBPROTOCOL],  # type: ignore[list-item]
+        select_subprotocol=ws_demo._select_subprotocol,  # type: ignore[arg-type]  # pylint: disable=protected-access
         process_response=ws_demo._process_response,  # pylint: disable=protected-access
     )
     port = server.sockets[0].getsockname()[1]
     try:
         async with websockets.connect(
             f"ws://127.0.0.1:{port}",
-            subprotocols=[ws_demo.ACP_SUBPROTOCOL],
+            subprotocols=[ws_demo.ACP_SUBPROTOCOL],  # type: ignore[list-item]
         ) as ws:
             await ws.send(
                 json.dumps(
@@ -148,15 +148,15 @@ async def test_subprotocol_negotiated() -> None:
         lambda ws: ws_demo._handler(ws, engine),  # pylint: disable=protected-access
         "127.0.0.1",
         0,
-        subprotocols=[ws_demo.ACP_SUBPROTOCOL],
-        select_subprotocol=ws_demo._select_subprotocol,  # pylint: disable=protected-access
+        subprotocols=[ws_demo.ACP_SUBPROTOCOL],  # type: ignore[list-item]
+        select_subprotocol=ws_demo._select_subprotocol,  # type: ignore[arg-type]  # pylint: disable=protected-access
         process_response=ws_demo._process_response,  # pylint: disable=protected-access
     )
     port = server.sockets[0].getsockname()[1]
     try:
         async with websockets.connect(
             f"ws://127.0.0.1:{port}",
-            subprotocols=[ws_demo.ACP_SUBPROTOCOL],
+            subprotocols=[ws_demo.ACP_SUBPROTOCOL],  # type: ignore[list-item]
         ) as ws:
             assert ws.subprotocol == ws_demo.ACP_SUBPROTOCOL
     finally:
@@ -179,8 +179,8 @@ async def test_subprotocol_mismatch_logs_reason(
         lambda ws: ws_demo._handler(ws, engine),  # pylint: disable=protected-access
         "127.0.0.1",
         0,
-        subprotocols=[ws_demo.ACP_SUBPROTOCOL],
-        select_subprotocol=ws_demo._select_subprotocol,  # pylint: disable=protected-access
+        subprotocols=[ws_demo.ACP_SUBPROTOCOL],  # type: ignore[list-item]
+        select_subprotocol=ws_demo._select_subprotocol,  # type: ignore[arg-type]  # pylint: disable=protected-access
         process_response=ws_demo._process_response,  # pylint: disable=protected-access
     )
     port = server.sockets[0].getsockname()[1]
@@ -189,7 +189,7 @@ async def test_subprotocol_mismatch_logs_reason(
             with pytest.raises(websockets.exceptions.InvalidStatus):
                 async with websockets.connect(
                     f"ws://127.0.0.1:{port}",
-                    subprotocols=["wrong.v9"],
+                    subprotocols=["wrong.v9"],  # type: ignore[list-item],
                 ):
                     pass
         assert any(

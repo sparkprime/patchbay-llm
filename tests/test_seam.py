@@ -1,8 +1,8 @@
-"""Contract tests for ``accumulate`` (DESIGN2 §6.1, §8).
+"""Contract tests for the seam (DESIGN2 §6.1, §8).
 
 No model, no network, no journal, no engine -- exactly the modularity claim
-DESIGN2 §8 asks a standalone test to demonstrate: ``accumulate`` is exercised
-with nothing but a synthetic ``Delta`` sequence.
+DESIGN2 §8 asks a standalone test to demonstrate: the seam functions are
+exercised with nothing but a synthetic ``Delta`` sequence.
 """
 
 import json
@@ -11,12 +11,13 @@ from typing import AsyncIterator
 import pytest
 
 from patchbay_llm.classic_theatre.conversation import ASSISTANT
-from patchbay_llm.classic_theatre.seam import to_events_and_live_updates
 from patchbay_llm.events import Event, EventId, Media, Thought, ToolCall, ToolResult
+from patchbay_llm.freeze import freeze_block
 from patchbay_llm.infer_engine.delta import (
     CallDelta,
     Delta,
     Finish,
+    SlotEnd,
     Stop,
     TextDelta,
     ThoughtDelta,
@@ -29,7 +30,7 @@ from patchbay_llm.live import (
     ToolCallUpdate,
     ToolResultUpdate,
 )
-from patchbay_llm.freeze import freeze_block
+from patchbay_llm.seam import to_events_and_live_updates
 
 
 def _usage(model: str = "m") -> Usage:
@@ -46,7 +47,7 @@ async def _stream(deltas: list[Delta]) -> AsyncIterator[Delta]:
 async def _drain(
     deltas: list[Delta],
 ) -> list[Event | LiveUpdate]:
-    return [e async for e in to_events_and_live_updates(_stream(deltas))]
+    return [e async for e in to_events_and_live_updates(_stream(deltas), ASSISTANT)]
 
 
 # ── reify_block: the free-standing join function ───────────────────────────
@@ -144,21 +145,21 @@ def test_reify_block_tool_result_empty() -> None:
     assert block.content[0].data == b""
 
 
-# ── accumulate: the basic flow ─────────────────────────────────────────────
+# ── to_events_and_live_updates: the basic flow ──────────────────────────────
 
 
-async def test_text_yields_updates_then_final_event_on_finish() -> None:
-    """One LiveUpdate per delta, then one complete Event + usage on Finish."""
+async def test_text_yields_updates_then_final_event_on_slot_end() -> None:
+    """One LiveUpdate per delta, then one complete Event on SlotEnd."""
     items = await _drain(
         [
             TextDelta(0, "Let me"),
             TextDelta(0, " check the"),
             TextDelta(0, " config."),
-            Finish(Stop.END, _usage()),
+            SlotEnd(0),
         ]
     )
-    # 3 LiveUpdates + 1 final Event + 1 usage Event
-    assert len(items) == 5
+    # 3 LiveUpdates + 1 final Event
+    assert len(items) == 4
     for i in range(3):
         chunk = items[i]
         assert isinstance(chunk, MessageUpdate)
@@ -168,14 +169,10 @@ async def test_text_yields_updates_then_final_event_on_finish() -> None:
     assert isinstance(final, Event)
     assert final.kind == "message"
     assert final.complete is True
+    assert final.author == ASSISTANT
     block = final.content[0]
     assert isinstance(block, Media)
     assert block.data == b"Let me check the config."
-
-    usage = items[4]
-    assert isinstance(usage, Event)
-    assert usage.kind == "usage"
-    assert usage.complete is True
 
 
 async def test_updates_share_id_with_final_event() -> None:
@@ -183,11 +180,11 @@ async def test_updates_share_id_with_final_event() -> None:
     items = await _drain(
         [
             TextDelta(0, "hello"),
-            Finish(Stop.END, _usage()),
+            SlotEnd(0),
         ]
     )
     updates = [i for i in items if isinstance(i, LiveUpdate)]
-    finals = [i for i in items if isinstance(i, Event) and i.kind != "usage"]
+    finals = [i for i in items if isinstance(i, Event)]
     assert len(updates) == 1
     assert len(finals) == 1
     assert updates[0].id == finals[0].id
@@ -200,11 +197,12 @@ async def test_distinct_slots_get_distinct_ids_and_variants() -> None:
             ThoughtDelta(0, "hmm"),
             TextDelta(1, "ok"),
             ThoughtDelta(0, " let's see", signature="sig123"),
-            Finish(Stop.END, _usage()),
+            SlotEnd(0),
+            SlotEnd(1),
         ]
     )
     updates = [i for i in items if isinstance(i, LiveUpdate)]
-    finals = [i for i in items if isinstance(i, Event) and i.kind != "usage"]
+    finals = [i for i in items if isinstance(i, Event)]
 
     # 3 LiveUpdates: ThoughtChunk(0), MessageChunk(1), ThoughtChunk(0)
     assert len(updates) == 3
@@ -228,6 +226,7 @@ async def test_tool_call_args_are_a_string_and_never_parsed_here() -> None:
         CallDelta(0, id="call_1", tool="get_weather"),
         CallDelta(0, args='{"city": "Pa'),
         CallDelta(0, args='ris"}'),
+        SlotEnd(0),
     ]
 
     # A prefix produces fragment args (not valid JSON).
@@ -242,7 +241,7 @@ async def test_tool_call_args_are_a_string_and_never_parsed_here() -> None:
         json.loads(snap.args)
 
     # The full stream produces valid JSON, but accumulate never parses it.
-    items = await _drain(deltas + [Finish(Stop.TOOLS, _usage())])
+    items = await _drain(deltas)
     finals = [i for i in items if isinstance(i, Event) and i.kind == "tool_call"]
     final = finals[0]
     assert final.complete is True
@@ -252,40 +251,41 @@ async def test_tool_call_args_are_a_string_and_never_parsed_here() -> None:
     assert json.loads(block.args) == {"city": "Paris"}
 
 
-async def test_meta_author_is_assistant_on_every_event() -> None:
-    """The assistant is ``meta.author`` on every emitted event."""
-    items = await _drain([TextDelta(0, "hi"), Finish(Stop.END, _usage())])
+async def test_author_is_assistant_on_every_event() -> None:
+    """The assistant is ``author`` on every emitted event."""
+    items = await _drain([TextDelta(0, "hi"), SlotEnd(0)])
     for item in items:
         if isinstance(item, Event):
-            assert item.meta["author"] == ASSISTANT
+            assert item.author == ASSISTANT
 
 
-async def test_usage_event_carries_raw_provider_counts() -> None:
-    """The terminal usage event carries the provider's raw counts, unmodified."""
-    items = await _drain([TextDelta(0, "hi"), Finish(Stop.END, _usage(model="claude"))])
+async def test_usage_event_carries_raw_provider_counts_and_stop() -> None:
+    """The terminal usage event carries provider counts and stop/detail."""
+    items = await _drain(
+        [TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage(model="claude"))]
+    )
     usage = [i for i in items if isinstance(i, Event) and i.kind == "usage"][0]
     assert usage.meta["model"] == "claude"
     assert usage.meta["input"] == 10
     assert usage.meta["output"] == 5
-    assert "stop" not in usage.meta
-    assert "detail" not in usage.meta
+    assert usage.meta["stop"] == "END"
     assert usage.complete is True
 
 
-async def test_stop_and_detail_are_on_content_events_not_usage() -> None:
-    """The stop reason and detail land on the content events, not the usage event."""
+async def test_slot_end_yields_event_before_finish() -> None:
+    """A slot's Event is yielded as soon as its SlotEnd arrives."""
     items = await _drain(
-        [TextDelta(0, "hi"), Finish(Stop.END, _usage(), detail="stop_sequence")]
+        [
+            TextDelta(0, "hi"),
+            SlotEnd(0),
+            Finish(Stop.END, _usage()),
+        ]
     )
-    final = [i for i in items if isinstance(i, Event) and i.kind == "message"][0]
-    assert final.meta["stop"] == "END"
-    assert final.meta["detail"] == "stop_sequence"
-
-
-async def test_stream_exhausted_without_finish_raises() -> None:
-    """infer_engine's own contract forbids a silent exhaustion."""
-    with pytest.raises(RuntimeError):
-        await _drain([TextDelta(0, "hi")])
+    # First Event should be the slot Event, then usage
+    assert isinstance(items[1], Event)
+    assert items[1].kind == "message"
+    assert isinstance(items[2], Event)
+    assert items[2].kind == "usage"
 
 
 # ── Reify after any prefix is structurally valid ───────────────────────────
@@ -332,16 +332,14 @@ def test_reify_block_after_any_prefix_is_structurally_valid() -> None:
 
 async def test_message_chunk_carries_text_increment() -> None:
     """A TextDelta becomes a MessageChunk with text populated."""
-    items = await _drain([TextDelta(0, "hello"), Finish(Stop.END, _usage())])
+    items = await _drain([TextDelta(0, "hello"), SlotEnd(0)])
     u = [i for i in items if isinstance(i, MessageUpdate)][0]
     assert u.text == "hello"
 
 
 async def test_thought_chunk_carries_signature() -> None:
     """A ThoughtDelta becomes a ThoughtChunk with text and signature."""
-    items = await _drain(
-        [ThoughtDelta(0, "hmm", signature="sig"), Finish(Stop.END, _usage())]
-    )
+    items = await _drain([ThoughtDelta(0, "hmm", signature="sig"), SlotEnd(0)])
     u = [i for i in items if isinstance(i, ThoughtUpdate)][0]
     assert u.text == "hmm"
     assert u.signature == "sig"
@@ -352,7 +350,7 @@ async def test_tool_call_chunk_carries_call_id_tool_args() -> None:
     items = await _drain(
         [
             CallDelta(0, id="c1", tool="run", args='{"x":1}'),
-            Finish(Stop.TOOLS, _usage()),
+            SlotEnd(0),
         ]
     )
     u = [i for i in items if isinstance(i, ToolCallUpdate)][0]

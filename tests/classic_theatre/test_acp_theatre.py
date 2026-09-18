@@ -146,7 +146,7 @@ async def test_run_acp_session_prompt_roundtrip() -> None:
     input_queue: asyncio.Queue[str | None] = asyncio.Queue()
 
     deltas: list[Delta] = [
-        TextDelta(slot="text", text="hello"),
+        TextDelta(slot=0, text="hello"),
         Finish(
             stop=Stop.END,
             usage=Usage(

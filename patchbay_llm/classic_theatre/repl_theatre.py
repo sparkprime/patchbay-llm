@@ -11,11 +11,11 @@ from patchbay_llm.classic_theatre.conversation import (
     turn_at,
     turn_end,
 )
-from patchbay_llm.classic_theatre.seam import to_events_and_live_updates, to_prompt
 from patchbay_llm.events import Event
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Knobs, Request
 from patchbay_llm.live import MessageUpdate, ThoughtUpdate
+from patchbay_llm.seam import to_events_and_live_updates, to_prompt
 
 __all__ = [
     "run_repl",
@@ -70,7 +70,12 @@ async def run_repl(
 
         while turn_at(state) == ASSISTANT:
             async for item in to_events_and_live_updates(
-                engine.run(Request(model=model, prompt=to_prompt(state), knobs=knobs))
+                engine.run(
+                    Request(
+                        model=model, prompt=to_prompt(state, ASSISTANT), knobs=knobs
+                    )
+                ),
+                ASSISTANT,
             ):
                 if isinstance(item, Event):
                     if item.id in seen_ids:

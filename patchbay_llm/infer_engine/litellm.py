@@ -39,6 +39,7 @@ from patchbay_llm.infer_engine.delta import (
     CallDelta,
     Delta,
     Finish,
+    SlotEnd,
     Stop,
     TextDelta,
     ThoughtDelta,
@@ -235,6 +236,9 @@ class LitellmInferEngine(InferEngine):
                             yield d
                 usage_obj = getattr(chunk, "usage", None)
                 if usage_obj is not None and _has_counts(usage_obj):
+                    # Emit SlotEnd for any still-open slot before Finish
+                    if state.active is not None:
+                        yield SlotEnd(_slot_for(state, state.active))
                     yield _finish(usage_obj, finish_reason, request.model, self.models)
                     return
         except asyncio.CancelledError:
@@ -247,6 +251,8 @@ class LitellmInferEngine(InferEngine):
         # Stream exhausted.  Never a silent exhaustion without a Finish.
         if finish_reason is not None:
             # Finished properly but no usage chunk -- synthesise, estimated.
+            if state.active is not None:
+                yield SlotEnd(_slot_for(state, state.active))
             yield _synthesise_finish(finish_reason, request.model, self.models)
             return
         # No finish_reason and no usage -- the connection dropped.
@@ -271,11 +277,25 @@ class _SlotState:
         self.tool_slots: dict[int, int] = {}
 
 
+def _slot_for(state: _SlotState, channel: object) -> int:
+    """Return the slot number for the given channel."""
+    if channel == "text":
+        assert state.text_slot is not None
+        return state.text_slot
+    if channel == "thought":
+        assert state.thought_slot is not None
+        return state.thought_slot
+    if isinstance(channel, tuple) and channel[0] == "tool":
+        return state.tool_slots[channel[1]]
+    raise ValueError(f"unknown channel: {channel}")
+
+
 def _translate_delta(delta: Any, state: _SlotState) -> Any:
     """Yield :class:`Delta` objects from one litellm chunk delta, assigning slots.
 
     A new slot is established when the delta channel changes, so two text blocks
-    around a thinking block become two separate slots.
+    around a thinking block become two separate slots. Each channel switch
+    emits a SlotEnd for the previously active slot.
     """
     text = getattr(delta, "content", None)
     thought = getattr(delta, "reasoning_content", None)
@@ -283,6 +303,8 @@ def _translate_delta(delta: Any, state: _SlotState) -> Any:
 
     if text:
         if state.active != "text":
+            if state.active is not None:
+                yield SlotEnd(_slot_for(state, state.active))
             state.active = "text"
             state.text_slot = state.next
             state.next += 1
@@ -291,6 +313,8 @@ def _translate_delta(delta: Any, state: _SlotState) -> Any:
 
     if thought:
         if state.active != "thought":
+            if state.active is not None:
+                yield SlotEnd(_slot_for(state, state.active))
             state.active = "thought"
             state.thought_slot = state.next
             state.next += 1
@@ -301,6 +325,8 @@ def _translate_delta(delta: Any, state: _SlotState) -> Any:
         for tc in tool_calls:
             idx = getattr(tc, "index", 0) or 0
             if idx not in state.tool_slots:
+                if state.active is not None:
+                    yield SlotEnd(_slot_for(state, state.active))
                 state.tool_slots[idx] = state.next
                 state.next += 1
             state.active = ("tool", idx)

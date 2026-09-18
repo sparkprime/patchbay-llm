@@ -6,10 +6,12 @@ and stays participant policy.  ``slot`` is the identity of one logical block of
 the reply -- one thinking block, one run of text, one tool call -- so that
 ``accumulate`` has a stable key to map onto one Event id.
 
-The stream promises exactly two ordering guarantees:
+The stream promises exactly three ordering guarantees:
 
 1. deltas sharing a ``slot`` arrive in order;
-2. ``Finish`` is the last item of a stream that ran to completion.
+2. ``Finish`` is the last item of a stream that ran to completion;
+3. every slot receives exactly one ``SlotEnd``, which arrives strictly after that
+slot's last content delta and strictly before ``Finish``.
 
 It deliberately does *not* promise that blocks do not interleave.
 """
@@ -23,6 +25,7 @@ __all__ = [
     "TextDelta",
     "ThoughtDelta",
     "CallDelta",
+    "SlotEnd",
     "Stop",
     "Usage",
     "Finish",
@@ -111,4 +114,18 @@ class Finish:
     detail: str = ""
 
 
-Delta = Union[TextDelta, ThoughtDelta, CallDelta, Finish]
+@dataclass(frozen=True)
+class SlotEnd:
+    """Slot slot will receive no further deltas.
+
+    Every slot receives exactly one SlotEnd, always before Finish. An
+    engine that cannot determine closure any earlier may legally defer
+    every still-open slot's SlotEnd to immediately precede Finish —
+    that is the maximally-conservative, still-correct implementation of
+    this contract, equivalent to today's behaviour.
+    """
+
+    slot: int
+
+
+Delta = Union[TextDelta, ThoughtDelta, CallDelta, SlotEnd, Finish]

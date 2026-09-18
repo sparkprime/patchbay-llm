@@ -26,7 +26,7 @@ def _ev(
         ts=time(),
         kind=kind,
         content=content,
-        meta={"author": author},
+        author=author,
         complete=complete,
     )
 
@@ -97,7 +97,7 @@ def test_message_event_is_complete_and_authored() -> None:
     e = message(HUMAN, "hello")
     assert e.kind == "message"
     assert e.complete is True
-    assert e.meta["author"] == HUMAN
+    assert e.author == HUMAN
     block = e.content[0]
     assert isinstance(block, Media)
     assert block.data == b"hello"
@@ -107,6 +107,6 @@ def test_turn_end_event_carries_reason() -> None:
     """``turn_end`` records who relinquished and why."""
     e = turn_end(ASSISTANT, "relinquished")
     assert e.kind == "turn_end"
-    assert e.meta["author"] == ASSISTANT
+    assert e.author == ASSISTANT
     assert e.meta["reason"] == "relinquished"
     assert e.complete is True

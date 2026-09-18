@@ -66,7 +66,7 @@ def test_event_message_assistant() -> None:
         ts=0.0,
         kind="message",
         content=(Media("text/plain", b"hello"),),
-        meta={"author": ASSISTANT},
+        author=ASSISTANT,
         complete=True,
     )
     result = _event_to_acp(event)
@@ -85,7 +85,7 @@ def test_event_thought_assistant() -> None:
         ts=0.0,
         kind="thought",
         content=(Media("text/plain", b"thinking"),),
-        meta={"author": ASSISTANT},
+        author=ASSISTANT,
         complete=True,
     )
     result = _event_to_acp(event)
@@ -102,7 +102,7 @@ def test_event_human_message() -> None:
         ts=0.0,
         kind="message",
         content=(Media("text/plain", b"hello"),),
-        meta={"author": HUMAN},
+        author=HUMAN,
         complete=True,
     )
     result = _event_to_acp(event)
@@ -115,7 +115,7 @@ def test_event_usage() -> None:
         id=new_id(),
         ts=0.0,
         kind="usage",
-        meta={"author": ASSISTANT},
+        author=ASSISTANT,
         complete=True,
     )
     result = _event_to_acp(event)
@@ -128,7 +128,8 @@ def test_event_turn_end() -> None:
         id=new_id(),
         ts=0.0,
         kind="turn_end",
-        meta={"author": ASSISTANT, "reason": "relinquished"},
+        author=ASSISTANT,
+        meta={"reason": "relinquished"},
         complete=True,
     )
     result = _event_to_acp(event)

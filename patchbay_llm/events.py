@@ -32,10 +32,10 @@ boring conversions live in ``infer_engine.convert`` -- which imports from both
 this module and ``infer_engine.prompt``, not the other way round.
 
 The bridge between ``infer_engine.delta.Delta`` (the provider stream) and
-``Event`` (the durable record) is ``accumulate`` (in
-``classic_theatre.repl_theatre``): it assigns ids, converts each ``Delta`` to a
-:class:`LiveUpdate` for any live consumer, and joins the per-slot increments
-into the one final :class:`Event` per slot on ``Finish``.
+``Event`` (the durable record) is the accumulation logic that assigns ids,
+converts each ``Delta`` to a :class:`LiveUpdate` for any live consumer, and
+joins the per-slot increments into the one final :class:`Event` per slot.
+The author field is now a real field on Event, not stored in meta.
 """
 
 import uuid
@@ -140,6 +140,10 @@ class Event:
     by the theatre. As the theatre creates the events, it can impose its own
     expectations on these fields.
 
+    The author field is reserved by the substrate as the identity of who
+    is responsible for this event. The substrate assigns no significance to any
+    particular value — that is entirely a theatre's convention.
+
     Example kinds: ``message``, ``thought``, ``tool_call``, ``tool_result``,
     ``usage``, ``config_change``, ``turn_start``, ``turn_end``, ``notice``. (But
     it depends on the theatre).
@@ -148,6 +152,7 @@ class Event:
     id: EventId
     ts: float
     kind: str
+    author: str | None = None
     content: tuple[ContentBlock, ...] = ()
     meta: Mapping[str, Any] = field(default_factory=dict[str, Any])
     complete: bool = True

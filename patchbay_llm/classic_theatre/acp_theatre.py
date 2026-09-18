@@ -31,7 +31,6 @@ from patchbay_llm.classic_theatre.conversation import (
     turn_at,
     turn_end,
 )
-from patchbay_llm.classic_theatre.seam import to_events_and_live_updates, to_prompt
 from patchbay_llm.events import Event, Media
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Knobs, Request
@@ -40,6 +39,7 @@ from patchbay_llm.live import (
     MessageUpdate,
     ThoughtUpdate,
 )
+from patchbay_llm.seam import to_events_and_live_updates, to_prompt
 
 ReadLine = Callable[[], Awaitable[str | None]]
 WriteLine = Callable[[str], Awaitable[None]]
@@ -108,7 +108,7 @@ def _content_block(b: Media) -> dict[str, Any]:
 
 def _event_to_acp(item: Event) -> dict[str, Any] | None:
     """Convert an Event to an ACP update dict."""
-    if item.meta.get("author") != ASSISTANT:
+    if item.author != ASSISTANT:
         return None
     if item.kind == "message":
         return {
@@ -156,8 +156,12 @@ async def _handle_prompt(
 
         stop_reason = "end_turn"
         while turn_at(session.state) == ASSISTANT:
-            request = Request(model=model, prompt=to_prompt(session.state), knobs=knobs)
-            async for item in to_events_and_live_updates(engine.run(request)):
+            request = Request(
+                model=model, prompt=to_prompt(session.state, ASSISTANT), knobs=knobs
+            )
+            async for item in to_events_and_live_updates(
+                engine.run(request), ASSISTANT
+            ):
                 if isinstance(item, Event):
                     session.state = append_only(session.state, item)
                     update = _event_to_acp(item)

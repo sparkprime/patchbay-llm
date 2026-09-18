@@ -64,7 +64,7 @@ def turn_at(state: Conversation) -> Participant | None:
     last_author: str | None = None
     for e in reversed(state):
         if e.kind == "turn_end" or e.kind in _CONTENT_KINDS:
-            last_author = e.meta["author"]
+            last_author = e.author
             break
     assert last_author is not None
     if last_author == HUMAN:
@@ -79,7 +79,7 @@ def message(author: Participant, text: str) -> Event:
         ts=time(),
         kind="message",
         content=(Media("text/plain", text.encode("utf-8")),),
-        meta={"author": author},
+        author=author,
         complete=True,
     )
 
@@ -94,6 +94,7 @@ def turn_end(participant: Participant, reason: str = "relinquished") -> Event:
         id=new_id(),
         ts=time(),
         kind="turn_end",
-        meta={"author": participant, "reason": reason},
+        author=participant,
+        meta={"reason": reason},
         complete=True,
     )

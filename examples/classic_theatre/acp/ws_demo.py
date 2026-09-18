@@ -37,7 +37,7 @@ log = logging.getLogger("acp_ws")
 
 def _select_subprotocol(
     _conn: websockets.ServerConnection, subprotocols: Sequence[str]
-) -> str | None:
+) -> str | None:  # type: ignore[override]
     """Negotiate the ACP subprotocol, logging a clear reason on mismatch.
 
     The library's default negotiation rejects a mismatched subprotocol with a
@@ -112,8 +112,8 @@ async def main() -> None:
         lambda ws: _handler(ws, engine),
         host,
         port,
-        subprotocols=[ACP_SUBPROTOCOL],
-        select_subprotocol=_select_subprotocol,
+        subprotocols=[ACP_SUBPROTOCOL],  # type: ignore[list-item]
+        select_subprotocol=_select_subprotocol,  # type: ignore[arg-type]
         process_response=_process_response,
     ):
         print(f"ACP over WebSocket on ws://{host}:{port}", file=sys.stderr)
