@@ -195,20 +195,20 @@ async def test_distinct_slots_get_distinct_ids_and_variants() -> None:
     items = await _drain(
         [
             ThoughtDelta(0, "hmm"),
-            TextDelta(1, "ok"),
             ThoughtDelta(0, " let's see", signature="sig123"),
             SlotEnd(0),
+            TextDelta(1, "ok"),
             SlotEnd(1),
         ]
     )
     updates = [i for i in items if isinstance(i, LiveUpdate)]
     finals = [i for i in items if isinstance(i, Event)]
 
-    # 3 LiveUpdates: ThoughtChunk(0), MessageChunk(1), ThoughtChunk(0)
+    # 3 LiveUpdates: ThoughtChunk(0), ThoughtChunk(0), MessageChunk(1)
     assert len(updates) == 3
     assert isinstance(updates[0], ThoughtUpdate)
-    assert isinstance(updates[1], MessageUpdate)
-    assert updates[0].id != updates[1].id
+    assert isinstance(updates[2], MessageUpdate)
+    assert updates[0].id != updates[2].id
 
     # 2 final Events
     assert len(finals) == 2
@@ -286,6 +286,48 @@ async def test_slot_end_yields_event_before_finish() -> None:
     assert items[1].kind == "message"
     assert isinstance(items[2], Event)
     assert items[2].kind == "usage"
+
+
+# ── The one-slot-open-at-a-time contract is enforced, loudly ──────────────
+
+
+async def test_delta_for_a_different_slot_while_one_is_open_raises() -> None:
+    """A delta naming another slot before the open one's SlotEnd is a bug."""
+    with pytest.raises(AssertionError):
+        await _drain([TextDelta(0, "hi"), ThoughtDelta(1, "hmm")])
+
+
+async def test_slot_end_not_matching_the_open_slot_raises() -> None:
+    """A SlotEnd for a slot other than the one open is a bug."""
+    with pytest.raises(AssertionError):
+        await _drain([TextDelta(0, "hi"), SlotEnd(1)])
+
+
+async def test_slot_end_with_no_open_slot_raises() -> None:
+    """A stray SlotEnd with nothing open is a bug."""
+    with pytest.raises(AssertionError):
+        await _drain([SlotEnd(0)])
+
+
+async def test_finish_while_a_slot_is_still_open_raises() -> None:
+    """Finish arriving before the open slot's SlotEnd is a bug."""
+    with pytest.raises(AssertionError):
+        await _drain([TextDelta(0, "hi"), Finish(Stop.END, _usage())])
+
+
+async def test_slot_number_reused_after_close_is_a_fresh_block() -> None:
+    """A later block reusing a retired slot number gets a new id, not the old one."""
+    items = await _drain(
+        [
+            TextDelta(0, "first"),
+            SlotEnd(0),
+            TextDelta(0, "second"),
+            SlotEnd(0),
+        ]
+    )
+    finals = [i for i in items if isinstance(i, Event)]
+    assert len(finals) == 2
+    assert finals[0].id != finals[1].id
 
 
 # ── Reify after any prefix is structurally valid ───────────────────────────

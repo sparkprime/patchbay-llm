@@ -7,7 +7,14 @@ from typing import Any, AsyncIterator
 import pytest
 
 from patchbay_llm.classic_theatre.acp_theatre import run_acp
-from patchbay_llm.infer_engine.delta import Delta, Finish, Stop, TextDelta, Usage
+from patchbay_llm.infer_engine.delta import (
+    Delta,
+    Finish,
+    SlotEnd,
+    Stop,
+    TextDelta,
+    Usage,
+)
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Request
 
@@ -147,6 +154,7 @@ async def test_run_acp_session_prompt_roundtrip() -> None:
 
     deltas: list[Delta] = [
         TextDelta(slot=0, text="hello"),
+        SlotEnd(slot=0),
         Finish(
             stop=Stop.END,
             usage=Usage(

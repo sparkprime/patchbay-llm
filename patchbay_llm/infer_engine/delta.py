@@ -6,14 +6,25 @@ and stays participant policy.  ``slot`` is the identity of one logical block of
 the reply -- one thinking block, one run of text, one tool call -- so that
 ``accumulate`` has a stable key to map onto one Event id.
 
-The stream promises exactly three ordering guarantees:
+The stream promises:
 
-1. deltas sharing a ``slot`` arrive in order;
-2. ``Finish`` is the last item of a stream that ran to completion;
-3. every slot receives exactly one ``SlotEnd``, which arrives strictly after that
-slot's last content delta and strictly before ``Finish``.
+1. **at most one slot is open at a time.**  A slot opens on its first delta
+   and closes on its ``SlotEnd``; no delta for a different slot number may
+   arrive while one is open.  A model is one token stream: it cannot be
+   mid-way through two blocks at once, and a provider that batches several
+   tool calls in one turn still emits them one at a time, each getting its
+   own slot;
+2. every slot receives exactly one ``SlotEnd``, strictly after that slot's
+   last content delta and strictly before ``Finish``, and no further delta
+   for that slot follows;
+3. ``Finish`` is the last item of a stream that ran to completion.
 
-It deliberately does *not* promise that blocks do not interleave.
+Blocks therefore never interleave.  A consumer may treat a delta naming a slot
+other than the currently open one as an engine bug, not a case to
+accommodate.  (A *later*, unrelated block that happens to reuse a retired
+slot number is indistinguishable from that bug at the wire level -- and is
+handled the same way, as a fresh block with a fresh identity, not as
+evidence the old one should be reopened.)
 """
 
 from dataclasses import dataclass
@@ -118,11 +129,11 @@ class Finish:
 class SlotEnd:
     """Slot slot will receive no further deltas.
 
-    Every slot receives exactly one SlotEnd, always before Finish. An
-    engine that cannot determine closure any earlier may legally defer
-    every still-open slot's SlotEnd to immediately precede Finish —
-    that is the maximally-conservative, still-correct implementation of
-    this contract, equivalent to today's behaviour.
+    Every slot receives exactly one SlotEnd, always before Finish. Since at
+    most one slot is ever open, an engine that cannot determine closure any
+    earlier may legally defer the one open slot's SlotEnd to immediately
+    precede Finish — that is the maximally-conservative, still-correct
+    implementation of this contract.
     """
 
     slot: int

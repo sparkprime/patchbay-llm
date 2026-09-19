@@ -1,13 +1,19 @@
 """Validation helpers shipped with the API.
 
-``check_stream`` verifies the stream ordering contract:
+``check_stream`` verifies the stream ordering contract documented in
+:mod:`patchbay_llm.infer_engine.delta`:
 
-1. ``Finish`` is the last item of a stream that ran to completion.
-2. There is at most one ``Finish``.
+1. at most one slot is open at a time -- a delta naming a slot other than
+   the one currently open is a contract violation;
+2. every ``SlotEnd`` matches the currently open slot (a ``SlotEnd`` with
+   nothing open, or for a different slot number, is a violation);
+3. no slot is still open when ``Finish`` arrives;
+4. ``Finish`` is the last item of a stream that ran to completion, and there
+   is at most one ``Finish``.
 
-Per-slot ordering (deltas sharing a ``slot`` arrive in order) is an inherent
-property of sequential iteration and is not separately checked.  Interleaving
-between slots is explicitly permitted, so no block-ordering is asserted.
+This is the same invariant :func:`patchbay_llm.seam.to_events_and_live_updates`
+enforces inline; ``check_stream`` is the reusable, engine-agnostic form of it,
+usable against any synthetic ``Delta`` sequence without a network or journal.
 
 ``check`` validates a :class:`Prompt` against the referential invariants that
 the type system cannot express.
@@ -16,7 +22,7 @@ the type system cannot express.
 from dataclasses import dataclass
 from typing import Iterable
 
-from patchbay_llm.infer_engine.delta import Delta, Finish
+from patchbay_llm.infer_engine.delta import Delta, Finish, SlotEnd
 from patchbay_llm.infer_engine.prompt import Call, Prompt, Result, Thought
 
 __all__ = ["Problem", "check", "check_stream"]
@@ -84,10 +90,37 @@ def check(prompt: Prompt) -> tuple[Problem, ...]:
 
 
 def check_stream(deltas: Iterable[Delta]) -> None:
-    """Assert the stream ordering contract.  Raises ``AssertionError`` on violation."""
+    """Assert the stream ordering contract.  Raises ``AssertionError`` on violation.
+
+    The contract is the one documented in :mod:`patchbay_llm.infer_engine.delta`:
+    at most one slot is open at a time, every ``SlotEnd`` matches the open slot,
+    no slot is open at ``Finish``, and ``Finish`` is last and unique.
+    """
     saw_finish = False
+    open_slot: int | None = None
     for delta in deltas:
         if saw_finish:
             raise AssertionError("delta arrived after Finish")
         if isinstance(delta, Finish):
+            if open_slot is not None:
+                raise AssertionError(f"Finish arrived with slot {open_slot} still open")
             saw_finish = True
+            continue
+        if isinstance(delta, SlotEnd):
+            if open_slot is None:
+                raise AssertionError(f"SlotEnd({delta.slot}) arrived with no slot open")
+            if open_slot != delta.slot:
+                raise AssertionError(
+                    f"SlotEnd({delta.slot}) does not match the open slot "
+                    f"({open_slot})"
+                )
+            open_slot = None
+            continue
+        # A content delta (TextDelta / ThoughtDelta / CallDelta).
+        if open_slot is not None and open_slot != delta.slot:
+            raise AssertionError(
+                f"delta for slot {delta.slot} arrived while slot "
+                f"{open_slot} is still open"
+            )
+        if open_slot is None:
+            open_slot = delta.slot

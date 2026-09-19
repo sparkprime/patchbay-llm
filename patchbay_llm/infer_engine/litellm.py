@@ -236,9 +236,9 @@ class LitellmInferEngine(InferEngine):
                             yield d
                 usage_obj = getattr(chunk, "usage", None)
                 if usage_obj is not None and _has_counts(usage_obj):
-                    # Emit SlotEnd for any still-open slot before Finish
-                    if state.active is not None:
-                        yield SlotEnd(_slot_for(state, state.active))
+                    # Emit SlotEnd for the still-open slot (if any) before Finish
+                    if state.active_slot is not None:
+                        yield SlotEnd(state.active_slot)
                     yield _finish(usage_obj, finish_reason, request.model, self.models)
                     return
         except asyncio.CancelledError:
@@ -251,8 +251,8 @@ class LitellmInferEngine(InferEngine):
         # Stream exhausted.  Never a silent exhaustion without a Finish.
         if finish_reason is not None:
             # Finished properly but no usage chunk -- synthesise, estimated.
-            if state.active is not None:
-                yield SlotEnd(_slot_for(state, state.active))
+            if state.active_slot is not None:
+                yield SlotEnd(state.active_slot)
             yield _synthesise_finish(finish_reason, request.model, self.models)
             return
         # No finish_reason and no usage -- the connection dropped.
@@ -265,77 +265,73 @@ class LitellmInferEngine(InferEngine):
 
 
 class _SlotState:
-    """Per-call mutable slot counter, so the generator closure can update it."""
+    """Per-call mutable slot counter, so the generator closure can update it.
 
-    __slots__ = ("next", "active", "text_slot", "thought_slot", "tool_slots")
+    At most one channel is ever active, per the one-slot-open-at-a-time
+    contract in ``infer_engine.delta`` -- so a single ``active``/``active_slot``
+    pair suffices; there is no per-channel scalar to keep in sync.
+    """
+
+    __slots__ = ("next", "active", "active_slot")
 
     def __init__(self) -> None:
         self.next = 0
-        self.active: object = None
-        self.text_slot: int | None = None
-        self.thought_slot: int | None = None
-        self.tool_slots: dict[int, int] = {}
+        self.active: object = None  # "text" | "thought" | ("tool", idx) | None
+        self.active_slot: int | None = None
 
 
-def _slot_for(state: _SlotState, channel: object) -> int:
-    """Return the slot number for the given channel."""
-    if channel == "text":
-        assert state.text_slot is not None
-        return state.text_slot
-    if channel == "thought":
-        assert state.thought_slot is not None
-        return state.thought_slot
-    if isinstance(channel, tuple) and channel[0] == "tool":
-        return state.tool_slots[channel[1]]
-    raise ValueError(f"unknown channel: {channel}")
+def _switch(state: _SlotState, channel: object) -> Any:
+    """Close the active slot (if any) and open ``channel`` as a fresh slot.
+
+    A no-op if ``channel`` is already active -- further deltas for the same
+    channel accumulate onto the same slot. Reopening a channel that was
+    previously active (a tool-call index resumed after a detour through text,
+    say) mints a *new* slot rather than reusing the old, now-closed one: the
+    old slot already got its ``SlotEnd`` and may not receive further deltas.
+    """
+    if state.active == channel:
+        return
+    if state.active is not None:
+        assert state.active_slot is not None
+        yield SlotEnd(state.active_slot)
+    state.active = channel
+    state.active_slot = state.next
+    state.next += 1
 
 
 def _translate_delta(delta: Any, state: _SlotState) -> Any:
     """Yield :class:`Delta` objects from one litellm chunk delta, assigning slots.
 
-    A new slot is established when the delta channel changes, so two text blocks
-    around a thinking block become two separate slots. Each channel switch
-    emits a SlotEnd for the previously active slot.
+    A new slot is established whenever the delta channel changes, so two text
+    blocks around a thinking block become two separate slots. Each channel
+    switch emits a ``SlotEnd`` for the previously active slot first.
     """
     text = getattr(delta, "content", None)
     thought = getattr(delta, "reasoning_content", None)
     tool_calls = getattr(delta, "tool_calls", None)
 
     if text:
-        if state.active != "text":
-            if state.active is not None:
-                yield SlotEnd(_slot_for(state, state.active))
-            state.active = "text"
-            state.text_slot = state.next
-            state.next += 1
-        assert state.text_slot is not None
-        yield TextDelta(state.text_slot, text)
+        yield from _switch(state, "text")
+        assert state.active_slot is not None
+        yield TextDelta(state.active_slot, text)
 
     if thought:
-        if state.active != "thought":
-            if state.active is not None:
-                yield SlotEnd(_slot_for(state, state.active))
-            state.active = "thought"
-            state.thought_slot = state.next
-            state.next += 1
-        assert state.thought_slot is not None
-        yield ThoughtDelta(state.thought_slot, text=thought)
+        yield from _switch(state, "thought")
+        assert state.active_slot is not None
+        yield ThoughtDelta(state.active_slot, text=thought)
 
     if tool_calls:
         for tc in tool_calls:
             idx = getattr(tc, "index", 0) or 0
-            if idx not in state.tool_slots:
-                if state.active is not None:
-                    yield SlotEnd(_slot_for(state, state.active))
-                state.tool_slots[idx] = state.next
-                state.next += 1
-            state.active = ("tool", idx)
-            slot = state.tool_slots[idx]
+            yield from _switch(state, ("tool", idx))
+            assert state.active_slot is not None
             func = getattr(tc, "function", None)
             call_id = getattr(tc, "id", None)
             tool_name = getattr(func, "name", None) if func else None
             args_frag = getattr(func, "arguments", None) if func else None
-            yield CallDelta(slot, id=call_id, tool=tool_name, args=args_frag or "")
+            yield CallDelta(
+                state.active_slot, id=call_id, tool=tool_name, args=args_frag or ""
+            )
 
 
 # ---------------------------------------------------------------------------

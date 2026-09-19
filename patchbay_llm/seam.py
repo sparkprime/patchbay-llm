@@ -7,7 +7,7 @@ live together to make that relationship visible.
 
 The Delta → :class:`LiveUpdate` translation lives in
 ``infer_engine.convert`` and the :class:`LiveUpdate` → :class:`ContentBlock`
-join in ``patchbay_llm.reify``; the accumulation logic here orchestrates both
+join in ``patchbay_llm.freeze``; the accumulation logic here orchestrates both
 into :class:`Event` s.
 """
 
@@ -63,10 +63,11 @@ def to_prompt(state: Sequence[Event], llm_author: str) -> Prompt:
 
 @dataclass
 class _Slot:
-    """Internal per-slot buffer: id, kind, accumulated live updates."""
+    """The one open slot's buffer: id, kind, slot number, accumulated updates."""
 
     id: EventId
     kind: str
+    num: int
     updates: list[LiveUpdate] = field(default_factory=list[LiveUpdate])
 
 
@@ -84,25 +85,23 @@ async def to_events_and_live_updates(
 ) -> AsyncGenerator[Event | LiveUpdate, None]:
     """The other side of render but differently shaped because of streaming.
 
-    The challenge here is to accept a stream of deltas from a single LLM
-    call and turn that into events while providing live updates as well.
+    Accepts a stream of deltas from a single LLM call and turns it into
+    events while providing live updates as well.
+
+    At most one slot is ever open (``infer_engine.delta``'s ordering
+    contract), so there is one buffer, not a dict of them: a slot is opened
+    by its first delta, accumulates ``LiveUpdate``s as they arrive, and is
+    frozen into a complete ``Event`` the moment its ``SlotEnd`` arrives --
+    never deferred to ``Finish``. A delta that names a different slot while
+    one is open, or a ``SlotEnd`` that doesn't match it, means the engine
+    broke that contract and is a bug worth failing loudly on, not a case to
+    silently accommodate.
     """
-    slots: dict[int, _Slot] = {}
-    finalized: set[EventId] = set()
+    slot: _Slot | None = None
 
     async for delta in stream:
         if isinstance(delta, Finish):
-            for slot in slots.values():
-                if slot.id not in finalized:
-                    block = freeze_block(slot.kind, slot.updates)
-                    yield Event(
-                        id=slot.id,
-                        ts=time(),
-                        kind=slot.kind,
-                        content=(block,),
-                        author=author,
-                        complete=True,
-                    )
+            assert slot is None, f"slot {slot} still open at Finish"
             usage = delta.usage
             yield Event(
                 id=new_id(),
@@ -126,24 +125,28 @@ async def to_events_and_live_updates(
             return
 
         if isinstance(delta, SlotEnd):
-            slot = slots.get(delta.slot)
-            if slot is not None and slot.id not in finalized:
-                block = freeze_block(slot.kind, slot.updates)
-                yield Event(
-                    id=slot.id,
-                    ts=time(),
-                    kind=slot.kind,
-                    content=(block,),
-                    author=author,
-                    complete=True,
-                )
-                finalized.add(slot.id)
-                continue
+            assert slot is not None and slot.num == delta.slot, (
+                f"SlotEnd({delta.slot}) does not match the open slot "
+                f"({slot.num if slot is not None else None})"
+            )
+            block = freeze_block(slot.kind, slot.updates)
+            yield Event(
+                id=slot.id,
+                ts=time(),
+                kind=slot.kind,
+                content=(block,),
+                author=author,
+                complete=True,
+            )
+            slot = None
+            continue
 
-        slot = slots.get(delta.slot)
         if slot is None:
-            slot = _Slot(id=new_id(), kind=_slot_kind(delta))
-            slots[delta.slot] = slot
+            slot = _Slot(id=new_id(), kind=_slot_kind(delta), num=delta.slot)
+        else:
+            assert (
+                slot.num == delta.slot
+            ), f"delta for slot {delta.slot} while slot {slot.num} is open"
 
         update = to_live_update(slot.id, delta)
         slot.updates.append(update)
