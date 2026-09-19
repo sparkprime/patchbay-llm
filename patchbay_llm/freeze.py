@@ -15,7 +15,10 @@ __all__ = ["freeze_block"]
 
 
 def freeze_block(kind: str, updates: Sequence[LiveUpdate]) -> ContentBlock:
-    """Join ordered `LiveUpdate` increments for one slot into a content block."""
+    """Join ordered `LiveUpdate` increments for one slot into a content block.
+
+    In general they accumulate some fields and take the final value in others.
+    """
     if kind == "message":
         text = "".join(u.text for u in updates if isinstance(u, MessageUpdate))
         return Media("text/plain", text.encode())

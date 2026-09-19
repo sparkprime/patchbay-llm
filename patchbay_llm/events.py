@@ -1,41 +1,11 @@
-"""The event.
+"""Fundamental types for representing computations involving LLMs.
 
-Event is the one container everything else in the project is built from.
-Exactly one Event is ever produced for an id, at reify time, and
-``complete`` is decided once as a fact about how that single object came to
-exist (Finish reached, vs. cut short by cancel or crash-recovery).  See
-DESIGN2 §3 ("One container") and ``durable_partials.md`` ("What
-``Event.complete`` means now").
+These types are designed to support the complete feature set of LLMs -
+streaming, tools, etc.
 
-Event is the *ground-truth* type: a first-hand, durable record, produced
-exactly once per id.  It is not the in-flight type.  The in-flight phase --
-between a producer's first delta for an id and the moment that id's stream
-ends -- is represented by the separate :class:`~patchbay_llm.live.LiveUpdate`
-vocabulary (see ``patchbay_llm.live``), which exists for one purpose:
-fine-grained rendering updates to a UI, decoupled from this module and from
-``infer_engine``.  A :class:`LiveUpdate` correlates with its eventual
-:class:`Event` by id value only, not by shape.
-
-This module is the substrate: it imports nothing from ``infer_engine``.
-``Media`` is defined *here*, and ``infer_engine.prompt`` imports it upward,
-which is the correct direction for the one piece of element-vocabulary data
-that crosses the layering (DESIGN2: "Two things deliberately cross the
-layering... the element vocabulary of the journal").
-
-``Thought``, ``ToolCall`` and ``ToolResult`` are journal-owned types, not
-reused from ``infer_engine``.  ``Thought`` and ``ToolResult`` are
-shape-identical to their inference counterparts today; ``ToolCall`` diverges
-load-bearingly: ``args`` is raw JSON text (possibly a fragment while the
-event was interrupted) rather than a parsed mapping, which is what makes
-"partial arguments are never executed" true by construction.  The explicit,
-boring conversions live in ``infer_engine.convert`` -- which imports from both
-this module and ``infer_engine.prompt``, not the other way round.
-
-The bridge between ``infer_engine.delta.Delta`` (the provider stream) and
-``Event`` (the durable record) is the accumulation logic that assigns ids,
-converts each ``Delta`` to a :class:`LiveUpdate` for any live consumer, and
-joins the per-slot increments into the one final :class:`Event` per slot.
-The author field is now a real field on Event, not stored in meta.
+The idea is to be a common substrate for a wide variety of algorithms and
+applications. Data can be displayed, encoded for LLM, saved to disk, etc.
+It should be converted from this common representation as needed.
 """
 
 import uuid
@@ -60,20 +30,14 @@ def new_id() -> EventId:
     """A fresh, opaque event id.
 
     UUIDv4 -- deliberately not v7, because a time-sortable id would re-imply
-    the order that the journal refuses to bake into identity (DESIGN2 §3).
+    the order that the journal refuses to bake into identity.
     """
     return EventId(str(uuid.uuid4()))
 
 
 @dataclass(frozen=True)
 class Media:
-    """A content part: text, image, audio or PDF, distinguished only by mime.
-
-    ``data`` is always explicit bytes.  This type is shared with
-    ``infer_engine.prompt`` (which imports it from here) because it is pure
-    data with no journal-specific behaviour -- the one sanctioned crossing
-    of the layering boundary.
-    """
+    """A content part: text, image, audio or PDF, distinguished only by mime."""
 
     mime: str
     data: bytes
@@ -81,13 +45,7 @@ class Media:
 
 @dataclass(frozen=True)
 class Thought:
-    """Model reasoning, previously emitted.
-
-    Journal-owned rather than reused from ``infer_engine``: the journal
-    tracks its own vocabulary even where it currently mirrors the inference
-    one, so a future divergence (a redacted-signature field, a provider-specific
-    format) does not ripple through the record.
-    """
+    """Model reasoning, previously emitted."""
 
     text: str
     signature: str | None = None
@@ -97,11 +55,7 @@ class Thought:
 class ToolCall:
     """A tool invocation a participant requested.
 
-    ``args`` is raw JSON text, possibly a fragment if the event was
-    interrupted.  It is **never** parsed here -- parsing happens in
-    ``infer_engine.convert`` and only once the event is complete.  That
-    is the type-level guarantee that partial arguments are never executed
-    (DESIGN2 §3 "Partial events", durable_partials.md "Recovery" §4).
+    ``args`` is raw JSON text, possibly a fragment if the event was interrupted.
     """
 
     id: str

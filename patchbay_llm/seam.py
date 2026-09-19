@@ -28,29 +28,29 @@ from patchbay_llm.infer_engine.delta import (
 from patchbay_llm.infer_engine.prompt import Message, Prompt, Role
 from patchbay_llm.live import LiveUpdate
 
-# ── render: the state -> Prompt fold ────────────────────────────────────────
-
+# Only thse content kinds are supported.
 _CONTENT_KINDS = ("message", "thought", "tool_call", "tool_result")
 
 
-def role_for(author: str | None, me: str) -> Role:
+def role_for(author: str | None, llm_author: str) -> Role:
     """Collapse author to prompt role based on who 'me' is."""
-    if author == me:
+    if author == llm_author:
         return "llm"
     return "user"
 
 
-def to_prompt(state: Sequence[Event], me: str) -> Prompt:
-    """Turn journal state into a prompt, from `me`'s point of view.
+def to_prompt(state: Sequence[Event], llm_author: str) -> Prompt:
+    """Turn journal state into a prompt.
 
-    `me`'s events collapse to role "llm"; everyone else's collapse to
-    "user" (DESIGN2 "Role collapse happens in render": role_for(author, me)).
+    Everyone except `llm_author` is represented as a single user role.
+
+    Repeated messages from the same role are concatenated.
     """
     messages: list[Message] = []
     for e in state:
         if e.kind not in _CONTENT_KINDS:
             continue
-        role: Role = role_for(e.author, me)
+        role: Role = role_for(e.author, llm_author)
         content_as_parts = tuple(to_part(b) for b in e.content)
         if messages and messages[-1].role == role:
             # Ensure roles take turns in the prompt.
@@ -59,9 +59,6 @@ def to_prompt(state: Sequence[Event], me: str) -> Prompt:
         else:
             messages.append(Message(role, content_as_parts))
     return Prompt(messages=tuple(messages))
-
-
-# ── accumulate: the inference -> journal fold (the opposite of render) ──────
 
 
 @dataclass
@@ -85,10 +82,10 @@ async def to_events_and_live_updates(
     stream: AsyncIterator[Delta],
     author: str,
 ) -> AsyncGenerator[Event | LiveUpdate, None]:
-    """One inference-delta stream -> journal items, authored by `author`.
+    """The other side of render but differently shaped because of streaming.
 
-    Finalizes a slot into an `Event` on that slot's `SlotEnd`, not only on
-    `Finish` — see infer_engine.delta.SlotEnd.
+    The challenge here is to accept a stream of deltas from a single LLM
+    call and turn that into events while providing live updates as well.
     """
     slots: dict[int, _Slot] = {}
     finalized: set[EventId] = set()
