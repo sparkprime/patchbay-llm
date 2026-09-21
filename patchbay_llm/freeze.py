@@ -3,7 +3,7 @@
 from typing import Sequence
 
 from patchbay_llm.events import ContentBlock, Media, Thought, ToolCall, ToolResult
-from patchbay_llm.live import (
+from patchbay_llm.live_updates import (
     LiveUpdate,
     MessageUpdate,
     ThoughtUpdate,

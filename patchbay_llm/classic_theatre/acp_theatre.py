@@ -34,7 +34,7 @@ from patchbay_llm.classic_theatre.conversation import (
 from patchbay_llm.events import Event, Media
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Knobs, Request
-from patchbay_llm.live import (
+from patchbay_llm.live_updates import (
     LiveUpdate,
     MessageUpdate,
     ThoughtUpdate,

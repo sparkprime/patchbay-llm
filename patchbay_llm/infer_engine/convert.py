@@ -32,7 +32,12 @@ from patchbay_llm.events import (
 from patchbay_llm.infer_engine.delta import CallDelta, Delta, TextDelta, ThoughtDelta
 from patchbay_llm.infer_engine.prompt import Call, Part, Result
 from patchbay_llm.infer_engine.prompt import Thought as InferThought
-from patchbay_llm.live import LiveUpdate, MessageUpdate, ThoughtUpdate, ToolCallUpdate
+from patchbay_llm.live_updates import (
+    LiveUpdate,
+    MessageUpdate,
+    ThoughtUpdate,
+    ToolCallUpdate,
+)
 
 __all__ = ["to_part", "from_part", "to_live_update"]
 

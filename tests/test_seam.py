@@ -23,7 +23,7 @@ from patchbay_llm.infer_engine.delta import (
     ThoughtDelta,
     Usage,
 )
-from patchbay_llm.live import (
+from patchbay_llm.live_updates import (
     LiveUpdate,
     MessageUpdate,
     ThoughtUpdate,

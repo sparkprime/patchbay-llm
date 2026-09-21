@@ -8,7 +8,7 @@ from patchbay_llm.classic_theatre.acp_theatre import (
 )
 from patchbay_llm.classic_theatre.conversation import ASSISTANT, HUMAN
 from patchbay_llm.events import Event, EventId, Media, new_id
-from patchbay_llm.live import (
+from patchbay_llm.live_updates import (
     MessageUpdate,
     ThoughtUpdate,
     ToolCallUpdate,

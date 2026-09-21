@@ -26,7 +26,7 @@ from patchbay_llm.infer_engine.delta import (
     ThoughtDelta,
 )
 from patchbay_llm.infer_engine.prompt import Message, Prompt, Role
-from patchbay_llm.live import LiveUpdate
+from patchbay_llm.live_updates import LiveUpdate
 
 # Only thse content kinds are supported.
 _CONTENT_KINDS = ("message", "thought", "tool_call", "tool_result")

@@ -14,7 +14,7 @@ from patchbay_llm.classic_theatre.conversation import (
 from patchbay_llm.events import Event
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Knobs, Request
-from patchbay_llm.live import MessageUpdate, ThoughtUpdate
+from patchbay_llm.live_updates import MessageUpdate, ThoughtUpdate
 from patchbay_llm.seam import to_events_and_live_updates, to_prompt
 
 __all__ = [
