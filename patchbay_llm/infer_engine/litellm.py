@@ -3,7 +3,7 @@
 Every concept in the API maps to something real in litellm.  This module is the
 entire specification of that mapping, and nothing provider-shaped escapes it.
 
-Eight adapter obligations are honoured here:
+Nine adapter obligations are honoured here:
 
 1. Always set ``stream_options={"include_usage": True}``.
 2. Re-derive the input counts to be disjoint.
@@ -13,6 +13,8 @@ Eight adapter obligations are honoured here:
 6. Inline ``$ref`` s and close every object before sending a schema.
 7. Ask for the reasoning trace explicitly (``reasoning.exclude=False``).
 8. Do not set ``litellm.drop_params = True``.
+9. Round-trip a thought's ``signature`` via ``thinking_blocks``, required for
+   Anthropic extended thinking with tool use.
 """
 
 # litellm's API is largely untyped; relax pyright's strictness for the
@@ -55,13 +57,13 @@ from patchbay_llm.infer_engine.errors import (
 )
 from patchbay_llm.infer_engine.prompt import (
     Breakpoint,
-    Call,
     Media,
     Message,
     Part,
     Prompt,
-    Result,
     Thought,
+    ToolCall,
+    ToolResult,
 )
 from patchbay_llm.infer_engine.request import Effort, Request, Tool
 
@@ -299,6 +301,24 @@ def _switch(state: _SlotState, channel: object) -> Any:
     state.next += 1
 
 
+def _block_field(block: Any, name: str) -> Any:
+    return block.get(name) if isinstance(block, dict) else getattr(block, name, None)
+
+
+def _thinking_signature(thinking_blocks: Any) -> str | None:
+    """The signature carried on a ``thinking``-type block, if any.
+
+    Ignores ``redacted_thinking`` blocks, which carry opaque ``data`` instead
+    of a signature and have no journal representation yet.
+    """
+    for tb in thinking_blocks or []:
+        if _block_field(tb, "type") == "thinking":
+            sig = _block_field(tb, "signature")
+            if sig is not None:
+                return sig
+    return None
+
+
 def _translate_delta(delta: Any, state: _SlotState) -> Any:
     """Yield :class:`Delta` objects from one litellm chunk delta, assigning slots.
 
@@ -309,16 +329,17 @@ def _translate_delta(delta: Any, state: _SlotState) -> Any:
     text = getattr(delta, "content", None)
     thought = getattr(delta, "reasoning_content", None)
     tool_calls = getattr(delta, "tool_calls", None)
+    signature = _thinking_signature(getattr(delta, "thinking_blocks", None))
 
     if text:
         yield from _switch(state, "text")
         assert state.active_slot is not None
         yield TextDelta(state.active_slot, text)
 
-    if thought:
+    if thought or signature:
         yield from _switch(state, "thought")
         assert state.active_slot is not None
-        yield ThoughtDelta(state.active_slot, text=thought)
+        yield ThoughtDelta(state.active_slot, text=thought or "", signature=signature)
 
     if tool_calls:
         for tc in tool_calls:
@@ -429,7 +450,7 @@ def _stop_from_reason(reason: str | None) -> Stop:
 
 
 # ---------------------------------------------------------------------------
-# Error mapping (§5)
+# Error mapping (see errors.py)
 # ---------------------------------------------------------------------------
 
 
@@ -576,8 +597,8 @@ def _build_messages_for_call(prompt: Prompt) -> list[dict[str, Any]]:
 
 def _build_user(msg: Message) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    results = [p for p in msg.parts if isinstance(p, Result)]
-    others = [p for p in msg.parts if not isinstance(p, Result)]
+    results = [p for p in msg.parts if isinstance(p, ToolResult)]
+    others = [p for p in msg.parts if not isinstance(p, ToolResult)]
     for r in results:
         out.append(
             {"role": "tool", "tool_call_id": r.call, "content": _result_content(r)}
@@ -591,11 +612,14 @@ def _build_user(msg: Message) -> list[dict[str, Any]]:
 def _build_assistant(msg: Message) -> list[dict[str, Any]]:
     tool_calls: list[dict[str, Any]] = []
     content_parts: list[dict[str, Any]] = []
-    reasoning: list[str] = []
+    thinking_blocks: list[dict[str, Any]] = []
     for p in msg.parts:
         if isinstance(p, Thought):
-            reasoning.append(p.text)
-        elif isinstance(p, Call):
+            block: dict[str, Any] = {"type": "thinking", "thinking": p.text}
+            if p.signature is not None:
+                block["signature"] = p.signature
+            thinking_blocks.append(block)
+        elif isinstance(p, ToolCall):
             tool_calls.append(
                 {
                     "id": p.id,
@@ -608,8 +632,8 @@ def _build_assistant(msg: Message) -> list[dict[str, Any]]:
         elif isinstance(p, Breakpoint):
             pass
     out: dict[str, Any] = {"role": "assistant"}
-    if reasoning:
-        out["reasoning_content"] = "".join(reasoning)
+    if thinking_blocks:
+        out["thinking_blocks"] = thinking_blocks
     if content_parts:
         out["content"] = _simplify_content(content_parts)
     if tool_calls:
@@ -619,7 +643,7 @@ def _build_assistant(msg: Message) -> list[dict[str, Any]]:
     return []
 
 
-def _result_content(r: Result) -> str | list[dict[str, Any]]:
+def _result_content(r: ToolResult) -> str | list[dict[str, Any]]:
     if all(m.mime == "text/plain" for m in r.content):
         texts = [m.data.decode("utf-8", errors="replace") for m in r.content]
         return "\n".join(texts) if texts else ""
@@ -640,11 +664,11 @@ def _parts_to_content(parts: Sequence[Part]) -> list[dict[str, Any]] | str:
             content.extend(_media_parts(p))
         elif isinstance(p, Thought):
             content.append({"type": "text", "text": p.text})
-        elif isinstance(p, Call):
+        elif isinstance(p, ToolCall):
             # Should not normally appear outside llm messages; represent as text.
             content.append({"type": "text", "text": json.dumps(p.args)})
         else:
-            # Result -- the only remaining Part variant.
+            # ToolResult -- the only remaining Part variant.
             result_content = _result_content(p)
             if isinstance(result_content, str):
                 content.append({"type": "text", "text": result_content})

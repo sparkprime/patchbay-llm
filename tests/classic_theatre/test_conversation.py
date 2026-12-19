@@ -1,4 +1,4 @@
-"""Contract tests for the conversation state shape and its folds (DESIGN2 §3, §5.2)."""
+"""Contract tests for the conversation state shape, folds, and render (DESIGN2 §3, §5.2)."""
 
 from time import time
 
@@ -6,12 +6,14 @@ from patchbay_llm.classic_theatre.conversation import (
     ASSISTANT,
     HUMAN,
     Conversation,
-    append_only,
+    append_event,
     message,
+    render,
+    role_for,
     turn_at,
     turn_end,
 )
-from patchbay_llm.events import Event, Media, new_id
+from patchbay_llm.events import Event, EventId, Media, PartialToolCall, Thought, new_id
 
 
 def _ev(
@@ -36,8 +38,8 @@ def test_append_only_extends_the_tuple() -> None:
     state: Conversation = ()
     e1 = _ev("message", HUMAN)
     e2 = _ev("message", ASSISTANT)
-    assert append_only(state, e1) == (e1,)
-    assert append_only(append_only(state, e1), e2) == (e1, e2)
+    assert append_event(state, e1) == (e1,)
+    assert append_event(append_event(state, e1), e2) == (e1, e2)
 
 
 def test_turn_at_empty_state_is_the_human() -> None:
@@ -110,3 +112,95 @@ def test_turn_end_event_carries_reason() -> None:
     assert e.author == ASSISTANT
     assert e.meta["reason"] == "relinquished"
     assert e.complete is True
+
+
+# ── role_for: author -> Role collapse ───────────────────────────────────────
+
+
+def test_role_for_llm_author_maps_to_llm() -> None:
+    """The author matching llm_author collapses to the 'llm' role."""
+    assert role_for("assistant", "assistant") == "llm"
+
+
+def test_role_for_other_author_maps_to_user() -> None:
+    """Any author other than llm_author collapses to the 'user' role."""
+    assert role_for("alice", "assistant") == "user"
+
+
+def test_role_for_none_author_maps_to_user() -> None:
+    """A None author (no one responsible) collapses to the 'user' role."""
+    assert role_for(None, "assistant") == "user"
+
+
+# ── render: conversation state -> prompt ────────────────────────────────────
+
+
+def _content_ev(kind: str, author: str | None, *blocks: object) -> Event:
+    return Event(
+        id=EventId(str(new_id())),
+        ts=0.0,
+        kind=kind,
+        author=author,
+        content=tuple(blocks),  # type: ignore[arg-type]
+        complete=True,
+    )
+
+
+def test_render_collapses_non_llm_authors_to_user() -> None:
+    """Everyone except llm_author maps to the ``user`` role."""
+    state = [
+        _content_ev("message", "alice", Media("text/plain", b"hi")),
+        _content_ev("message", ASSISTANT, Media("text/plain", b"hello")),
+        _content_ev("message", "bob", Media("text/plain", b"hey")),
+    ]
+    prompt = render(state, ASSISTANT)
+    assert [m.role for m in prompt.messages] == ["user", "llm", "user"]
+
+
+def test_render_does_not_merge_adjacent_same_role() -> None:
+    """Adjacent same-role messages are kept separate; the engine adapter owns merging."""
+    state = [
+        _content_ev("message", "alice", Media("text/plain", b"hi")),
+        _content_ev("message", "bob", Media("text/plain", b"hey")),
+    ]
+    prompt = render(state, ASSISTANT)
+    # Two distinct user messages, not one merged message.
+    assert len(prompt.messages) == 2
+    assert all(m.role == "user" for m in prompt.messages)
+
+
+def test_render_skips_non_content_kinds() -> None:
+    """Events whose kind is not in the content vocabulary are dropped."""
+    state = [
+        _content_ev("message", "alice", Media("text/plain", b"hi")),
+        _content_ev("usage", ASSISTANT),  # meta-less usage event
+        _content_ev("turn_end", "alice"),
+    ]
+    prompt = render(state, ASSISTANT)
+    assert len(prompt.messages) == 1
+    assert prompt.messages[0].role == "user"
+
+
+def test_render_drops_signature_less_thought() -> None:
+    """A Thought with no signature cannot be replayed, so it is dropped."""
+    state = [_content_ev("thought", ASSISTANT, Thought("hmm", signature=None))]
+    prompt = render(state, ASSISTANT)
+    assert prompt.messages[0].parts == ()
+
+
+def test_render_keeps_signed_thought() -> None:
+    """A Thought with a signature is shown."""
+    state = [_content_ev("thought", ASSISTANT, Thought("hmm", signature="sig"))]
+    prompt = render(state, ASSISTANT)
+    assert prompt.messages[0].parts == (Thought("hmm", signature="sig"),)
+
+
+def test_render_drops_partial_tool_call() -> None:
+    """A PartialToolCall has no parsed args and is never shown to a model."""
+    state = [
+        _content_ev(
+            "tool_call", ASSISTANT, PartialToolCall("c1", "get_weather", '{"ci')
+        )
+    ]
+    prompt = render(state, ASSISTANT)
+    assert prompt.messages[0].parts == ()

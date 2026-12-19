@@ -11,9 +11,10 @@
 4. ``Finish`` is the last item of a stream that ran to completion, and there
    is at most one ``Finish``.
 
-This is the same invariant :func:`patchbay_llm.seam.to_events_and_live_updates`
-enforces inline; ``check_stream`` is the reusable, engine-agnostic form of it,
-usable against any synthetic ``Delta`` sequence without a network or journal.
+This is the same invariant :func:`patchbay_llm.infer_engine.stream.stream_live_updates`
+enforces inline (raising ``StreamContractError``); ``check_stream`` is the
+reusable, engine-agnostic form of it, usable against any synthetic ``Delta``
+sequence without a network or journal.
 
 ``check`` validates a :class:`Prompt` against the referential invariants that
 the type system cannot express.
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from patchbay_llm.infer_engine.delta import Delta, Finish, SlotEnd
-from patchbay_llm.infer_engine.prompt import Call, Prompt, Result, Thought
+from patchbay_llm.infer_engine.prompt import Prompt, Thought, ToolCall, ToolResult
 
 __all__ = ["Problem", "check", "check_stream"]
 
@@ -44,9 +45,9 @@ def check(prompt: Prompt) -> tuple[Problem, ...]:
     """
     problems: list[Problem] = []
 
-    # Directives may not contain Call/Result -- those are conversational.
+    # Directives may not contain ToolCall/ToolResult -- those are conversational.
     for part in prompt.directives:
-        if isinstance(part, Call | Result):
+        if isinstance(part, ToolCall | ToolResult):
             problems.append(
                 Problem(f"directives must not contain {type(part).__name__}")
             )
@@ -59,33 +60,37 @@ def check(prompt: Prompt) -> tuple[Problem, ...]:
             for part in msg.parts:
                 if isinstance(part, Thought):
                     problems.append(Problem("Thought may only appear in llm messages"))
-                if isinstance(part, Call):
-                    problems.append(Problem("Call may only appear in llm messages"))
-                if isinstance(part, Result):
+                if isinstance(part, ToolCall):
+                    problems.append(Problem("ToolCall may only appear in llm messages"))
+                if isinstance(part, ToolResult):
                     if part.call not in seen_calls:
                         problems.append(
-                            Problem(f"Result references unknown Call id {part.call!r}")
+                            Problem(
+                                f"ToolResult references unknown ToolCall id {part.call!r}"
+                            )
                         )
                     pending_calls.discard(part.call)
         else:  # llm
-            # Every Call from the previous llm message must be answered before
+            # Every ToolCall from the previous llm message must be answered before
             # this one arrives.
             if pending_calls:
                 problems.append(
                     Problem(
-                        f"unanswered Call(s) before next llm message: {sorted(pending_calls)}"
+                        f"unanswered ToolCall(s) before next llm message: {sorted(pending_calls)}"
                     )
                 )
                 pending_calls.clear()
             for part in msg.parts:
-                if isinstance(part, Result):
-                    problems.append(Problem("Result may only appear in user messages"))
-                if isinstance(part, Call):
+                if isinstance(part, ToolResult):
+                    problems.append(
+                        Problem("ToolResult may only appear in user messages")
+                    )
+                if isinstance(part, ToolCall):
                     seen_calls.add(part.id)
                     pending_calls.add(part.id)
 
-    # Trailing unanswered Calls (the model just called tools) are normal -- the
-    # round is not finished yet -- so they are not flagged here.
+    # Trailing unanswered ToolCalls (the model just called tools) are normal --
+    # the round is not finished yet -- so they are not flagged here.
     return tuple(problems)
 
 

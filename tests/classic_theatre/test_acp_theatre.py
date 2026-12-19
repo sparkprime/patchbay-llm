@@ -6,7 +6,8 @@ from typing import Any, AsyncIterator
 
 import pytest
 
-from patchbay_llm.classic_theatre.acp_theatre import run_acp
+from patchbay_llm.classic_theatre.acp_theatre import run_acp, sessions
+from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
 from patchbay_llm.infer_engine.delta import (
     Delta,
     Finish,
@@ -17,6 +18,7 @@ from patchbay_llm.infer_engine.delta import (
 )
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Request
+from patchbay_llm.participants.llm import LlmParticipant
 
 
 class FakeEngine(InferEngine):
@@ -33,6 +35,35 @@ class FakeEngine(InferEngine):
     async def _iter(self) -> AsyncIterator[Delta]:
         for delta in self._deltas:
             yield delta
+
+
+class _HangingEngine(InferEngine):
+    """Yields one TextDelta, then hangs until cancelled.
+
+    ``chunk_sent`` is set only once the *consumer* has already pulled the
+    first delta and asked for the next -- i.e. once the chunk is guaranteed
+    to have been journalled and written -- which is what makes the
+    cancellation test below race-free without polling.
+    """
+
+    def __init__(self) -> None:
+        self.chunk_sent = asyncio.Event()
+        self._hang = asyncio.Event()
+
+    def run(self, request: Request) -> AsyncIterator[Delta]:
+        del request
+        return self._iter()
+
+    async def _iter(self) -> AsyncIterator[Delta]:
+        yield TextDelta(0, "partial reply")
+        self.chunk_sent.set()
+        await self._hang.wait()  # never set; only cancellation ends this
+
+
+def _participant(engine: InferEngine) -> LlmParticipant:
+    return LlmParticipant(
+        engine=engine, render=render, author=ASSISTANT, model="claude"
+    )
 
 
 class _Capturer:
@@ -74,8 +105,7 @@ async def test_run_acp_initialize() -> None:
     await run_acp(
         read_line,
         cap.capture,
-        FakeEngine([]),
-        "claude",
+        _participant(FakeEngine([])),
     )
 
     lines = _strip_lines(cap.lines)
@@ -111,8 +141,7 @@ async def test_run_acp_session_new() -> None:
     await run_acp(
         read_line,
         cap.capture,
-        FakeEngine([]),
-        "claude",
+        _participant(FakeEngine([])),
     )
 
     lines = _strip_lines(cap.lines)
@@ -137,8 +166,7 @@ async def test_run_acp_method_not_found() -> None:
     await run_acp(
         read_line,
         cap.capture,
-        FakeEngine([]),
-        "claude",
+        _participant(FakeEngine([])),
     )
 
     lines = _strip_lines(cap.lines)
@@ -202,8 +230,7 @@ async def test_run_acp_session_prompt_roundtrip() -> None:
     await run_acp(
         read_line,
         cap.capture,
-        FakeEngine(deltas),
-        "claude",
+        _participant(FakeEngine(deltas)),
     )
     await task
 
@@ -246,10 +273,89 @@ async def test_run_acp_session_prompt_unknown_session() -> None:
     await run_acp(
         read_line,
         cap.capture,
-        FakeEngine([]),
-        "claude",
+        _participant(FakeEngine([])),
     )
 
     lines = _strip_lines(cap.lines)
     assert len(lines) == 1
     assert lines[0]["error"]["code"] == -32001
+
+
+@pytest.mark.asyncio
+async def test_run_acp_session_cancel_truncates_the_turn() -> None:
+    """session/cancel interrupts an in-flight turn.
+
+    Whatever was mid-emission is journalled as a ``complete=False`` event,
+    the turn ends with reason ``cancelled``, and the client is told
+    ``state_update: idle, stopReason: cancelled``.
+    """
+    cap = _Capturer()
+    input_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    engine = _HangingEngine()
+
+    async def read_line() -> str | None:
+        return await input_queue.get()
+
+    async def drive() -> str:
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session/new",
+                    "params": {"cwd": "/tmp"},
+                }
+            )
+        )
+        while not cap.lines:
+            await asyncio.sleep(0.01)
+        sid = json.loads(cap.lines[0])["result"]["sessionId"]
+
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": sid,
+                        "prompt": [{"type": "text", "text": "hi"}],
+                    },
+                }
+            )
+        )
+        # Set only once the chunk has already been consumed and journalled
+        # (see _HangingEngine) -- no arbitrary sleep needed to avoid a race.
+        await engine.chunk_sent.wait()
+
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": {"sessionId": sid},
+                }
+            )
+        )
+        input_queue.put_nowait(None)
+        return sid
+
+    driver = asyncio.create_task(drive())
+    await run_acp(read_line, cap.capture, _participant(engine))
+    sid = await driver
+
+    state = sessions[sid].state
+    truncated = [e for e in state if e.kind == "message" and e.complete is False]
+    assert len(truncated) == 1
+
+    ends = [e for e in state if e.kind == "turn_end" and e.author == ASSISTANT]
+    assert ends[-1].meta["reason"] == "cancelled"
+
+    idle_updates = [
+        json.loads(l)["params"]["update"]
+        for l in cap.lines
+        if json.loads(l).get("method") == "session/update"
+        and json.loads(l)["params"]["update"].get("state") == "idle"
+    ]
+    assert idle_updates
+    assert idle_updates[-1]["stopReason"] == "cancelled"

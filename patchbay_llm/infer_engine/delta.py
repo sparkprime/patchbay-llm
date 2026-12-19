@@ -25,12 +25,16 @@ accommodate.  (A *later*, unrelated block that happens to reuse a retired
 slot number is indistinguishable from that bug at the wire level -- and is
 handled the same way, as a fresh block with a fresh identity, not as
 evidence the old one should be reopened.)
+
+``Usage`` and ``Stop`` are hub types (:mod:`patchbay_llm.events`); this
+module defines only the stream-local shapes: increments keyed by ``slot``,
+and the ``Finish`` terminal that pairs a ``Stop`` with a ``Usage``.
 """
 
 from dataclasses import dataclass
-from decimal import Decimal
-from enum import Enum, auto
 from typing import Union
+
+from patchbay_llm.events import Stop, Usage
 
 __all__ = [
     "TextDelta",
@@ -76,39 +80,6 @@ class CallDelta:
     id: str | None = None
     tool: str | None = None
     args: str = ""
-
-
-class Stop(Enum):
-    """Why the model stopped."""
-
-    END = auto()  # the model finished on its own
-    TOOLS = auto()  # it stopped in order to call tools
-    LENGTH = auto()  # it hit max_output -- the reply is truncated
-    SEQUENCE = auto()  # a stop sequence fired
-    FILTER = auto()  # provider-side content filtering
-
-
-@dataclass(frozen=True)
-class Usage:
-    """Token counts, normalised so the four input counts are disjoint.
-
-    ``total prompt tokens == input + cache_read + cache_write``.
-
-    ``output`` is the total generated tokens and ``thought`` is the portion of
-    it that was reasoning -- a subset, not an addend.
-
-    ``billed`` is what the provider says it charged (ground truth), when it
-    says.  ``estimated`` is true if the adapter had to reconstruct the counts.
-    """
-
-    model: str
-    input: int
-    cache_read: int
-    cache_write: int
-    output: int
-    thought: int
-    billed: Decimal | None = None
-    estimated: bool = False
 
 
 @dataclass(frozen=True)

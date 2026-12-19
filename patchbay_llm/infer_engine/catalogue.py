@@ -1,9 +1,10 @@
 """Model facts, prices and token counts.
 
-``Catalogue`` is split from ``InferEngine`` because ``cost_of(state)`` is a
-fold over usage events and must work with no engine in the process at all;
-``render`` and ``compare`` run offline and need ``window`` and ``measure``;
-and ``Catalogue`` has no network dependency.
+``Catalogue`` is a separate interface from ``InferEngine`` because model
+facts, prices and token counts are static-data lookups -- no network call
+is ever needed to answer them, unlike everything ``InferEngine`` does.
+Keeping it dependency-free means budgeting and cost accounting can run with
+no engine, no API key and no live connection at all.
 """
 
 from abc import ABC, abstractmethod
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Mapping
 
-from patchbay_llm.infer_engine.delta import Usage
+from patchbay_llm.events import Usage
 from patchbay_llm.infer_engine.prompt import Prompt
 from patchbay_llm.infer_engine.request import Effort
 

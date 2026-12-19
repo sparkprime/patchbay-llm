@@ -1,4 +1,11 @@
-"""The REPL theatre: Strict turn taking, no preemption by the user."""
+"""The REPL theatre: strict turn taking, no preemption by the user.
+
+It needs no asynchronous machinery: there is no inbox, no cancellation
+path, and no requirement that the participant be cancellable. ``Ctrl-C`` is
+a signal to the process, not an event in the journal. See
+:mod:`patchbay_llm.classic_theatre.acp_theatre` for the theatre that pays
+for cancellation because its protocol demands it.
+"""
 
 from typing import Awaitable, Callable
 
@@ -6,16 +13,14 @@ from patchbay_llm.classic_theatre.conversation import (
     ASSISTANT,
     HUMAN,
     Conversation,
-    append_only,
+    append_event,
     message,
     turn_at,
     turn_end,
 )
 from patchbay_llm.events import Event
-from patchbay_llm.infer_engine.engine import InferEngine
-from patchbay_llm.infer_engine.request import Knobs, Request
 from patchbay_llm.live_updates import MessageUpdate, ThoughtUpdate
-from patchbay_llm.seam import to_events_and_live_updates, to_prompt
+from patchbay_llm.participants.llm import LlmParticipant
 
 __all__ = [
     "run_repl",
@@ -31,9 +36,7 @@ Sink = Callable[[str], None]
 async def run_repl(
     source: Source,
     sink: Sink,
-    engine: InferEngine,
-    model: str,
-    knobs: Knobs = Knobs(),
+    participant: LlmParticipant,
 ) -> None:
     """Run a two-party REPL conversation to EOF or ``exit``/``quit``.
 
@@ -64,19 +67,12 @@ async def run_repl(
                 return
             if not text.strip():
                 continue
-            state = append_only(state, message(HUMAN, text))
-            state = append_only(state, turn_end(HUMAN, "relinquished"))
+            state = append_event(state, message(HUMAN, text))
+            state = append_event(state, turn_end(HUMAN, "relinquished"))
             break
 
         while turn_at(state) == ASSISTANT:
-            async for item in to_events_and_live_updates(
-                engine.run(
-                    Request(
-                        model=model, prompt=to_prompt(state, ASSISTANT), knobs=knobs
-                    )
-                ),
-                ASSISTANT,
-            ):
+            async for item in participant.act(state):
                 if isinstance(item, Event):
                     if item.id in seen_ids:
                         if item.kind == "thought" and thinking_open:
@@ -87,7 +83,7 @@ async def run_repl(
                                 sink("</thinking>")
                                 thinking_open = False
                             sink("\n")
-                    state = append_only(state, item)
+                    state = append_event(state, item)
                 elif isinstance(item, (MessageUpdate, ThoughtUpdate)):
                     if not item.text:
                         continue
@@ -100,4 +96,3 @@ async def run_repl(
                         sink("</thinking>")
                         thinking_open = False
                     sink(item.text)
-            state = append_only(state, turn_end(ASSISTANT, "relinquished"))

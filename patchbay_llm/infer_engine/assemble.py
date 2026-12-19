@@ -1,10 +1,14 @@
 """Prompt assembly.
 
-A :class:`~patchbay_llm.infer_engine.prompt.Prompt` is built once, by an
-assembler that sees every Section's contribution at the same time.
-Breakpoint placement is inherently n-ary: a binary ``+`` cannot place a
-breakpoint, because it does not know whether more contributions are coming or
-how many breakpoints remain in the budget.
+A :class:`~patchbay_llm.infer_engine.prompt.Prompt` is built once, from a
+list of :class:`Contribution` s seen all at once. Breakpoint placement is
+inherently n-ary: a binary ``+`` cannot place a breakpoint, because it does
+not know whether more contributions are coming or how many breakpoints
+remain in the budget.
+
+Nothing in this codebase yet produces a ``Contribution`` -- there is no
+context-management layer calling ``assemble`` -- so this module is
+exercised directly, as in the demo, until that layer exists.
 """
 
 from dataclasses import dataclass
@@ -16,7 +20,7 @@ __all__ = ["CacheHint", "Contribution", "place_breakpoints", "assemble"]
 
 
 class CacheHint(Enum):
-    """A Section's claim about how stable its contribution is.
+    """A claim, attached to one :class:`Contribution`, about how stable it is.
 
     ``VOLATILE`` is the default; ``STABLE`` asks for a cache breakpoint at the
     end of the contribution.
@@ -28,7 +32,7 @@ class CacheHint(Enum):
 
 @dataclass(frozen=True)
 class Contribution:
-    """What a Section returns -- a *proposal*, not a finished prompt."""
+    """One proposal for part of a prompt -- not a finished prompt itself."""
 
     directives: tuple[Part, ...] = ()
     messages: tuple[Message, ...] = ()

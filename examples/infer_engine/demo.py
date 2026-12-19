@@ -22,7 +22,7 @@ from patchbay_llm.infer_engine.catalogue import Catalogue
 from patchbay_llm.infer_engine.delta import Usage
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.litellm import LitellmInferEngine
-from patchbay_llm.infer_engine.prompt import Media, Message, Prompt, Result
+from patchbay_llm.infer_engine.prompt import Media, Message, Prompt, ToolResult
 from patchbay_llm.infer_engine.reply import collect
 from patchbay_llm.infer_engine.request import Effort, Knobs, Request, Schema, Tool
 from patchbay_llm.infer_engine.validation import check
@@ -93,8 +93,8 @@ async def raw_delta_loop(engine: InferEngine) -> None:
 
 
 async def tool_round_trip(engine: InferEngine) -> None:
-    """Full round trip: request -> Call -> Result -> final answer."""
-    hr("Full tool round trip: request -> Call -> Result -> final answer")
+    """Full round trip: request -> ToolCall -> ToolResult -> final answer."""
+    hr("Full tool round trip: request -> ToolCall -> ToolResult -> final answer")
     weather = Tool(
         name="get_weather",
         description="Get the current weather for a city.",
@@ -129,7 +129,7 @@ async def tool_round_trip(engine: InferEngine) -> None:
             Message(
                 "user",
                 (
-                    Result(
+                    ToolResult(
                         call=call.id,
                         content=(Media("text/plain", json.dumps(res).encode()),),
                     ),

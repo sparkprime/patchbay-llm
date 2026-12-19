@@ -1,24 +1,26 @@
-"""The prompt.
+"""The prompt: what render projects state into.
 
-This is the important type.  It is the output of ``render`` -- the projection
-of state into something a model can be shown -- and therefore the thing
-Sections compose and ``compare`` diffs.
+``Part`` extends the hub's ``Shown`` with ``Breakpoint``, a cache-placement
+marker with no journal meaning. Everything else a model can be shown --
+``Media``, ``Thought``, ``ToolCall``, ``ToolResult`` -- is the hub's own
+type, unmodified: a prompt part and a journal content block are the same
+value when their meaning is the same.
 
-Nothing provider-shaped (OpenAI field names, litellm types) appears anywhere in
-this module.
+Nothing provider-shaped (OpenAI field names, litellm types) appears anywhere
+in this module.
 """
 
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Mapping, Self, Union
+from typing import Literal, Self, Union
 
-from patchbay_llm.events import Media
+from patchbay_llm.events import Media, Shown, Thought, ToolCall, ToolResult
 
 __all__ = [
     "Role",
-    "Thought",
     "Media",
-    "Call",
-    "Result",
+    "Thought",
+    "ToolCall",
+    "ToolResult",
     "Breakpoint",
     "Part",
     "Message",
@@ -29,47 +31,17 @@ Role = Literal["user", "llm"]
 
 
 @dataclass(frozen=True)
-class Thought:
-    """A reasoning block previously emitted by the model.
-
-    ``signature`` is an opaque provider token that must be replayed verbatim
-    when the thought is echoed back in a follow-up request (Anthropic extended
-    thinking + tool use).
-    """
-
-    text: str
-    signature: str | None = None
-
-
-@dataclass(frozen=True)
-class Call:
-    """A tool call the model made.  ``args`` is parsed, not a JSON string."""
-
-    id: str
-    tool: str
-    args: Mapping[str, Any]
-
-
-@dataclass(frozen=True)
-class Result:
-    """The answer to a :class:`Call`.  ``call`` is the ``Call.id`` it answers."""
-
-    call: str
-    content: tuple[Media, ...]
-    failed: bool = False
-
-
-@dataclass(frozen=True)
 class Breakpoint:
     """Cache everything up to and including the part before me.
 
-    A cache breakpoint is a claim about a *prefix*, so making it a marker in the
-    sequence (rather than a field on content) means the cached prefix is a
-    slice and content stays content.  Breakpoints are advisory to the provider.
+    A cache breakpoint is a claim about a *prefix*, so making it a marker in
+    the sequence (rather than a field on content) means the cached prefix is
+    a slice and content stays content.  Breakpoints are advisory to the
+    provider.
     """
 
 
-Part = Union[Thought, Media, Call, Result, Breakpoint]
+Part = Union[Shown, Breakpoint]
 
 
 @dataclass(frozen=True)

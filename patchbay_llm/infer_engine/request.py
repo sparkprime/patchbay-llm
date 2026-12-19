@@ -1,7 +1,8 @@
 """The request.
 
-A frozen struct, not keyword arguments -- it is what gets logged, validation
-has a home, and ``compare`` can vary one field via ``replace``.
+A frozen struct, not keyword arguments: immutable, comparable by value, and
+a variant is one ``dataclasses.replace`` away without touching the fields
+that didn't change.
 
 ``tools`` and ``output`` are exclusive: combining them is unportable and
 non-deterministic in reply shape, so the constructor refuses it.

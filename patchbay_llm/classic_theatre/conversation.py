@@ -1,10 +1,11 @@
-"""The conversation: the minimal theatre's state shape and its folds.
+"""The conversation: the minimal theatre's state shape, folds, and render.
 
-``Conversation`` is the one ``State`` shape that ships in v1 (DESIGN2: "``State``
-is theatre-defined... ``Conversation`` is the only shape that ships").
-``append_only`` is the one-line integration rule the append-only convention
-earns its name from; ``turn_at`` is the two-party alternation fold the REPL
-theatre (DESIGN2 §5.2) needs.
+``Conversation`` is a linear, append-only tuple of events -- the simplest
+possible ``State``, and the only shape this theatre needs.  ``append_only``
+is the integration rule that earns the convention its name; ``turn_at`` is
+the two-party alternation fold the REPL and ACP theatres use to decide
+whose turn is next; ``render`` is this theatre's translation of state into
+a prompt.
 
 A classic theatre has exactly two participants -- one ``HUMAN`` and one
 ``ASSISTANT`` -- so the participant identities are fixed constants, not
@@ -12,46 +13,54 @@ constructor-injected names.  Every event in the journal carries an ``author``
 field drawn from this two-element set.
 
 These are theatre-level concerns, not substrate: a different theatre
-(preemptible, concurrent, search) would define its own ``turn_at`` and its own
-``integrate`` over the same ``Event`` substrate.  They live here rather than
-in ``repl_theatre.py`` so the ``render``/``accumulate`` layer can import
-``turn_end``/``message`` constructors without depending on a specific theatre
--- the opposite of the layering DESIGN2 §4 defends (the inference layer never
-imports the theatre).
+(preemptible, concurrent, search) would define its own ``turn_at``, its own
+``integrate``, and its own ``render`` over the same ``Event`` substrate and
+the same participants -- ``render`` depends on the shape of ``State``, which
+is why it lives with that shape rather than at the substrate level.
 """
 
 from time import time
-from typing import Literal
+from typing import Literal, Sequence
 
-from patchbay_llm.events import Event, Media, new_id
+from patchbay_llm.events import (
+    ContentBlock,
+    Event,
+    Media,
+    PartialToolCall,
+    Thought,
+    new_id,
+)
+from patchbay_llm.infer_engine.prompt import Message, Part, Prompt, Role
 
 __all__ = [
     "Conversation",
-    "Participant",
+    "ParticipantName",
     "HUMAN",
     "ASSISTANT",
-    "append_only",
+    "append_event",
     "turn_at",
     "message",
     "turn_end",
+    "role_for",
+    "render",
 ]
 
 Conversation = tuple[Event, ...]
 
-Participant = Literal["human", "assistant"]
-HUMAN: Participant = "human"
-ASSISTANT: Participant = "assistant"
+ParticipantName = Literal["human", "assistant"]
+HUMAN: ParticipantName = "human"
+ASSISTANT: ParticipantName = "assistant"
 
 _CONTENT_KINDS = ("message", "thought", "tool_call", "tool_result")
 
 
-def append_only(state: Conversation, event: Event) -> Conversation:
-    """The one-line default integration rule (DESIGN2 §3)."""
+def append_event(state: Conversation, event: Event) -> Conversation:
+    """Return a new conversation with the event appended."""
     return state + (event,)
 
 
-def turn_at(state: Conversation) -> Participant | None:
-    """Two-party strict alternation (DESIGN2 §5.2).
+def turn_at(state: Conversation) -> ParticipantName:
+    """Two-party strict alternation.
 
     The next participant is whoever did *not* author the most recent content
     event or ``turn_end``.  An empty state is the human's turn (the human
@@ -72,7 +81,7 @@ def turn_at(state: Conversation) -> Participant | None:
     return HUMAN
 
 
-def message(author: Participant, text: str) -> Event:
+def message(author: ParticipantName, text: str) -> Event:
     """A complete ``message`` event authored by ``author``."""
     return Event(
         id=new_id(),
@@ -84,11 +93,12 @@ def message(author: Participant, text: str) -> Event:
     )
 
 
-def turn_end(participant: Participant, reason: str = "relinquished") -> Event:
+def turn_end(participant: ParticipantName, reason: str = "relinquished") -> Event:
     """A ``turn_end`` event: ``participant`` relinquished the floor for ``reason``.
 
-    ``meta.reason`` is one of ``relinquished``, ``cancelled``, ``cap``, ``error``
-    (DESIGN2 §3 "The journal vocabulary").
+    ``meta.reason`` is one of ``relinquished`` (the participant chose to
+    stop), ``cancelled`` (the theatre cut it off), ``cap`` (a limit was hit),
+    or ``error``.
     """
     return Event(
         id=new_id(),
@@ -98,3 +108,50 @@ def turn_end(participant: Participant, reason: str = "relinquished") -> Event:
         meta={"reason": reason},
         complete=True,
     )
+
+
+def role_for(author: str | None, llm_author: str) -> Role:
+    """Collapse an event's author to a prompt role: ``llm_author`` or ``user``."""
+    if author == llm_author:
+        return "llm"
+    return "user"
+
+
+def _promptable(block: ContentBlock) -> Part | None:
+    """``block`` as a prompt part, or ``None`` if it must not be shown.
+
+    A :class:`PartialToolCall` has no parsed args and is therefore never
+    shown to a model.  A :class:`Thought` without its signature cannot be
+    replayed to a provider that requires one, so it is dropped rather than
+    sent malformed.
+    """
+    if isinstance(block, PartialToolCall):
+        return None
+    if isinstance(block, Thought) and block.signature is None:
+        return None
+    return block
+
+
+def render(state: Sequence[Event], llm_author: str) -> Prompt:
+    """Turn conversation state into a prompt.
+
+    Takes ``Sequence[Event]`` rather than ``Conversation`` specifically: it
+    only ever iterates, so it imposes no more than the shape it actually
+    needs -- and matches the ``Render`` shape a participant is constructed
+    with (:mod:`patchbay_llm.participants.llm`).
+
+    Everyone except ``llm_author`` is represented as a single user role; that
+    collapse is forced by the inference vocabulary's binary ``Role``.
+    Adjacent same-role messages are *not* merged here: the wire-format
+    alternation requirement is a per-provider concern, owned by each
+    ``InferEngine`` adapter (see ``litellm.py``'s ``_merge``), and re-merging
+    here would be a second, drifting copy of the same rule.
+    """
+    messages: list[Message] = []
+    for e in state:
+        if e.kind not in _CONTENT_KINDS:
+            continue
+        role = role_for(e.author, llm_author)
+        parts = tuple(p for b in e.content if (p := _promptable(b)) is not None)
+        messages.append(Message(role, parts))
+    return Prompt(messages=tuple(messages))

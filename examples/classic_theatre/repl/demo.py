@@ -14,9 +14,11 @@ import asyncio
 import os
 import sys
 
+from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
 from patchbay_llm.classic_theatre.repl_theatre import run_repl
 from patchbay_llm.infer_engine.litellm import LitellmInferEngine
 from patchbay_llm.infer_engine.request import Effort, Knobs
+from patchbay_llm.participants.llm import LlmParticipant
 
 DEFAULT_MODELS: dict[str, str] = {
     "claude": "openrouter/anthropic/claude-haiku-4.5",
@@ -24,10 +26,17 @@ DEFAULT_MODELS: dict[str, str] = {
 
 
 async def main() -> None:
-    """Wire the engine and theatre; run until EOF or exit."""
+    """Wire the engine, participant and theatre; run until EOF or exit."""
     if not os.environ.get("OPENROUTER_API_KEY"):
         sys.exit("OPENROUTER_API_KEY is not set.")
     engine = LitellmInferEngine(models=DEFAULT_MODELS)
+    participant = LlmParticipant(
+        engine=engine,
+        render=render,
+        author=ASSISTANT,
+        model="claude",
+        knobs=Knobs(think=Effort.MEDIUM, max_output=8192),
+    )
 
     loop = asyncio.get_running_loop()
 
@@ -40,13 +49,7 @@ async def main() -> None:
     def sink(text: str) -> None:
         print(text, end="", flush=True)
 
-    await run_repl(
-        source,
-        sink,
-        engine,
-        "claude",
-        Knobs(think=Effort.MEDIUM, max_output=8192),
-    )
+    await run_repl(source, sink, participant)
 
 
 if __name__ == "__main__":
