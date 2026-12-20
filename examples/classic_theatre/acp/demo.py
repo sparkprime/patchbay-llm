@@ -30,6 +30,7 @@ async def main() -> None:
         name=ASSISTANT,
         model="claude",
         knobs=Knobs(think=Effort.MEDIUM),
+        system_prompt="You are a helpful assistant. Be concise.",
     )
     loop = asyncio.get_running_loop()
 

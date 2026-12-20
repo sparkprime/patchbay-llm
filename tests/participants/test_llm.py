@@ -189,9 +189,11 @@ class _StubEngine(InferEngine):
         return _stream(self._deltas)
 
 
-def _render(state: Sequence[Event], llm_author: str) -> Prompt:
+def _render(
+    state: Sequence[Event], llm_author: str, system_prompt: str | None = None
+) -> Prompt:
     """A fake render: ignores state, returns a fixed one-message prompt."""
-    del state, llm_author
+    del state, llm_author, system_prompt
     return Prompt(messages=(Message("user", (Media("text/plain", b"hi"),)),))
 
 
@@ -205,6 +207,46 @@ async def test_act_renders_state_and_calls_the_engine() -> None:
     assert len(engine.requests) == 1
     assert engine.requests[0].model == "claude"
     assert engine.requests[0].prompt == _render((), AUTHOR)
+
+
+async def test_act_passes_system_prompt_to_render() -> None:
+    """``act`` hands the configured system prompt to ``render``."""
+    seen: list[tuple[str, str | None]] = []
+
+    def render(
+        state: Sequence[Event], llm_author: str, system_prompt: str | None
+    ) -> Prompt:
+        seen.append((llm_author, system_prompt))
+        return _render(state, llm_author)
+
+    engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
+    participant = LlmParticipant(
+        engine=engine,
+        render=render,
+        name=AUTHOR,
+        model="claude",
+        system_prompt="Be brief.",
+    )
+    _ = [item async for item in participant.act(())]
+    assert seen == [(AUTHOR, "Be brief.")]
+
+
+async def test_system_prompt_defaults_to_none() -> None:
+    """With no ``system_prompt``, ``render`` is handed ``None``."""
+    seen: list[str | None] = []
+
+    def render(
+        state: Sequence[Event], llm_author: str, system_prompt: str | None
+    ) -> Prompt:
+        seen.append(system_prompt)
+        return _render(state, llm_author)
+
+    engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
+    participant = LlmParticipant(
+        engine=engine, render=render, name=AUTHOR, model="claude"
+    )
+    _ = [item async for item in participant.act(())]
+    assert seen == [None]
 
 
 async def test_act_leaves_the_ordinary_turn_end_to_the_theatre() -> None:

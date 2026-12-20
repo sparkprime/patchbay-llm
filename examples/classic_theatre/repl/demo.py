@@ -114,6 +114,7 @@ async def main() -> None:
         name=ASSISTANT,
         model="claude",
         knobs=Knobs(think=Effort.MEDIUM, max_output=8192),
+        system_prompt="You are a helpful assistant in a terminal chat. Be concise.",
     )
 
     loop = asyncio.get_running_loop()

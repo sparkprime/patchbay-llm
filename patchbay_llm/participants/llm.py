@@ -3,7 +3,9 @@
 ``LlmParticipant`` is constructor-injected with the engine to call, the
 ``render`` function translating theatre state into a prompt (theatre-owned,
 since it depends on the theatre's state shape), the identity it answers to
-as ``name``, and the model/knobs to call with. ``act`` performs one
+as ``name``, the model/knobs to call with, and an optional
+``system_prompt``.  The participant owns the system prompt as data and hands
+it to ``render``, which decides how it appears in the prompt. ``act`` performs one
 inference call, yields live updates as it streams, then the finished
 events.  With no tool loop yet to continue, one call is one turn.  It yields
 no ``turn_end``: the theatre supplies it, reading from the usage event's
@@ -31,7 +33,7 @@ from patchbay_llm.live_updates import LiveUpdate
 
 __all__ = ["Render", "LlmParticipant", "accumulate"]
 
-Render = Callable[[Sequence[Event], str], Prompt]
+Render = Callable[[Sequence[Event], str, str | None], Prompt]
 
 
 async def accumulate(
@@ -77,18 +79,20 @@ class LlmParticipant:
         name: str,
         model: str,
         knobs: Knobs = Knobs(),
+        system_prompt: str | None = None,
     ) -> None:
         self.name = name
         self._engine = engine
         self._render = render
         self._model = model
         self._knobs = knobs
+        self._system_prompt = system_prompt
 
     async def act(
         self, state: Sequence[Event]
     ) -> AsyncGenerator[Event | LiveUpdate, None]:
         """Render state, call the engine, and accumulate the reply."""
-        prompt = self._render(state, self.name)
+        prompt = self._render(state, self.name, self._system_prompt)
         request = Request(model=self._model, prompt=prompt, knobs=self._knobs)
         async for item in accumulate(self._engine.run(request), self.name):
             yield item

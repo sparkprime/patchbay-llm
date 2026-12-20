@@ -25,6 +25,7 @@ from typing import Any, Literal, Sequence
 from patchbay_llm.events import (
     ContentBlock,
     Event,
+    Media,
     PartialToolCall,
     Thought,
     new_id,
@@ -121,13 +122,18 @@ def _promptable(block: ContentBlock) -> Part | None:
     return block
 
 
-def render(state: Sequence[Event], llm_author: str) -> Prompt:
+def render(
+    state: Sequence[Event], llm_author: str, system_prompt: str | None = None
+) -> Prompt:
     """Turn conversation state into a prompt.
 
     Takes ``Sequence[Event]`` rather than ``Conversation`` specifically: it
     only ever iterates, so it imposes no more than the shape it actually
     needs -- and matches the ``Render`` shape a participant is constructed
     with (:mod:`patchbay_llm.participants.llm`).
+
+    A non-empty ``system_prompt`` becomes the prompt's directives; otherwise
+    there are none.
 
     Everyone except ``llm_author`` is represented as a single user role; that
     collapse is forced by the inference vocabulary's binary ``Role``.
@@ -143,4 +149,7 @@ def render(state: Sequence[Event], llm_author: str) -> Prompt:
         role = role_for(e.author, llm_author)
         parts = tuple(p for b in e.content if (p := _promptable(b)) is not None)
         messages.append(Message(role, parts))
-    return Prompt(messages=tuple(messages))
+    directives: tuple[Part, ...] = ()
+    if system_prompt:
+        directives = (Media("text/plain", system_prompt.encode()),)
+    return Prompt(directives=directives, messages=tuple(messages))

@@ -145,6 +145,22 @@ def test_render_collapses_non_llm_authors_to_user() -> None:
     assert [m.role for m in prompt.messages] == ["user", "llm", "user"]
 
 
+def test_render_puts_system_prompt_in_directives() -> None:
+    """A system prompt becomes the prompt's directives."""
+    state = [_content_ev("message", "alice", Media("text/plain", b"hi"))]
+    prompt = render(state, ASSISTANT, "Be brief.")
+    assert prompt.directives == (Media("text/plain", b"Be brief."),)
+    assert [m.role for m in prompt.messages] == ["user"]
+
+
+def test_render_without_system_prompt_has_no_directives() -> None:
+    """``None`` or an empty system prompt leaves directives empty."""
+    state = [_content_ev("message", "alice", Media("text/plain", b"hi"))]
+    assert not render(state, ASSISTANT).directives
+    assert not render(state, ASSISTANT, None).directives
+    assert not render(state, ASSISTANT, "").directives
+
+
 def test_render_does_not_merge_adjacent_same_role() -> None:
     """Adjacent same-role messages are kept separate; the engine adapter owns merging."""
     state = [
