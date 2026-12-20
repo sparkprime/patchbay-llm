@@ -1,4 +1,4 @@
-"""End-to-end tests for ACP theatre."""
+"""End-to-end tests for the ACP server."""
 
 import asyncio
 import json
@@ -6,7 +6,7 @@ from typing import Any, AsyncIterator
 
 import pytest
 
-from patchbay_llm.classic_theatre.acp_theatre import run_acp, sessions
+from patchbay_llm.classic_theatre.acp_server import AcpServer, run_acp
 from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
 from patchbay_llm.infer_engine.delta import (
     Delta,
@@ -61,9 +61,7 @@ class _HangingEngine(InferEngine):
 
 
 def _participant(engine: InferEngine) -> LlmParticipant:
-    return LlmParticipant(
-        engine=engine, render=render, author=ASSISTANT, model="claude"
-    )
+    return LlmParticipant(engine=engine, render=render, name=ASSISTANT, model="claude")
 
 
 class _Capturer:
@@ -282,6 +280,90 @@ async def test_run_acp_session_prompt_unknown_session() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_acp_prompt_while_busy_is_refused() -> None:
+    """session/prompt during an in-flight turn is refused, not queued.
+
+    The session's input cell is a rendezvous, not a queue: only the offer
+    the theatre is parked waiting for can be delivered, and a second
+    prompt while a turn is running gets a JSON-RPC error.
+    """
+    cap = _Capturer()
+    input_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    engine = _HangingEngine()
+
+    async def read_line() -> str | None:
+        return await input_queue.get()
+
+    async def drive() -> None:
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session/new",
+                    "params": {"cwd": "/tmp"},
+                }
+            )
+        )
+        while not cap.lines:
+            await asyncio.sleep(0.01)
+        sid = json.loads(cap.lines[0])["result"]["sessionId"]
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": sid,
+                        "prompt": [{"type": "text", "text": "hi"}],
+                    },
+                }
+            )
+        )
+        await engine.chunk_sent.wait()  # the first turn is mid-flight
+
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": sid,
+                        "prompt": [{"type": "text", "text": "again"}],
+                    },
+                }
+            )
+        )
+        while not [l for l in cap.lines if json.loads(l).get("id") == 3]:
+            await asyncio.sleep(0.01)
+
+        input_queue.put_nowait(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": {"sessionId": sid},
+                }
+            )
+        )
+        input_queue.put_nowait(None)
+
+    driver = asyncio.create_task(drive())
+    await run_acp(
+        read_line,
+        cap.capture,
+        _participant(engine),
+    )
+    await driver
+
+    refused = [json.loads(l) for l in cap.lines if json.loads(l).get("id") == 3]
+    assert len(refused) == 1
+    assert refused[0]["error"]["code"] == -32002
+
+
+@pytest.mark.asyncio
 async def test_run_acp_session_cancel_truncates_the_turn() -> None:
     """session/cancel interrupts an in-flight turn.
 
@@ -341,10 +423,11 @@ async def test_run_acp_session_cancel_truncates_the_turn() -> None:
         return sid
 
     driver = asyncio.create_task(drive())
-    await run_acp(read_line, cap.capture, _participant(engine))
+    server = AcpServer(_participant(engine), cap.capture)
+    await server.serve(read_line)
     sid = await driver
 
-    state = sessions[sid].state
+    state = server.sessions[sid].state
     truncated = [e for e in state if e.kind == "message" and e.complete is False]
     assert len(truncated) == 1
 

@@ -199,7 +199,7 @@ async def test_act_renders_state_and_calls_the_engine() -> None:
     """``act`` renders state into a prompt and passes it to the engine."""
     engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
     participant = LlmParticipant(
-        engine=engine, render=_render, author=AUTHOR, model="claude"
+        engine=engine, render=_render, name=AUTHOR, model="claude"
     )
     _ = [item async for item in participant.act(())]
     assert len(engine.requests) == 1
@@ -207,18 +207,27 @@ async def test_act_renders_state_and_calls_the_engine() -> None:
     assert engine.requests[0].prompt == _render((), AUTHOR)
 
 
-async def test_act_ends_with_its_own_turn_end() -> None:
-    """With no tool loop, one call always finishes the turn."""
+async def test_act_leaves_the_ordinary_turn_end_to_the_theatre() -> None:
+    """A reply that ended on its own yields no turn_end: the theatre adds it."""
     engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
     participant = LlmParticipant(
-        engine=engine, render=_render, author=AUTHOR, model="claude"
+        engine=engine, render=_render, name=AUTHOR, model="claude"
     )
     items = [item async for item in participant.act(())]
-    events = [i for i in items if isinstance(i, Event)]
-    last = events[-1]
-    assert last.kind == "turn_end"
-    assert last.author == AUTHOR
-    assert last.meta["reason"] == "relinquished"
+    assert not [i for i in items if isinstance(i, Event) and i.kind == "turn_end"]
+
+
+async def test_act_reports_a_truncated_reply_in_the_usage_event() -> None:
+    """A reply cut off at max_output says so via the usage event's stop."""
+    engine = _StubEngine(
+        [TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.LENGTH, _usage())]
+    )
+    participant = LlmParticipant(
+        engine=engine, render=_render, name=AUTHOR, model="claude"
+    )
+    items = [item async for item in participant.act(())]
+    usage = [i for i in items if isinstance(i, Event) and i.kind == "usage"]
+    assert usage[0].meta["stop"] is Stop.LENGTH
 
 
 async def test_act_yields_live_updates_before_the_final_event() -> None:
@@ -227,15 +236,12 @@ async def test_act_yields_live_updates_before_the_final_event() -> None:
         [TextDelta(0, "hello"), SlotEnd(0), Finish(Stop.END, _usage())]
     )
     participant = LlmParticipant(
-        engine=engine, render=_render, author=AUTHOR, model="claude"
+        engine=engine, render=_render, name=AUTHOR, model="claude"
     )
     items = [item async for item in participant.act(())]
     kinds = [type(i).__name__ for i in items]
-    assert kinds == ["MessageUpdate", "Event", "Event", "Event"]
-    # message Event, usage Event, turn_end Event
-    message_event, usage_event, turn_end_event = (
-        i for i in items if isinstance(i, Event)
-    )
+    assert kinds == ["MessageUpdate", "Event", "Event"]
+    # message Event, then usage Event
+    message_event, usage_event = (i for i in items if isinstance(i, Event))
     assert message_event.kind == "message"
     assert usage_event.kind == "usage"
-    assert turn_end_event.kind == "turn_end"

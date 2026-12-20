@@ -164,7 +164,7 @@ class Event:
     """
 
     id: EventId
-    ts: float
+    timestamp: float
     kind: str
     author: str | None = None
     content: tuple[ContentBlock, ...] = ()

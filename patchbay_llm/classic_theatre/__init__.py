@@ -13,8 +13,15 @@ with a single LLM).  It does **not** encompass multi-agent systems (debate /
 critic theatres), fully automated processes (batch / always-on theatres with no
 human), group chats (concurrent theatre), or search (branching state).
 
-Although the structure of the theatre is the same in both cases, we provide two
-example theatres for two different user interfaces - ACP for graphical UIs and
-also a simple REPL for kicking the tyres from the commandline.
+Although the structure of the theatre is the same in both cases, the theatre
+is implemented once: :mod:`patchbay_llm.classic_theatre.theatre` owns the
+journal and the floor. On top of it we provide two frontends for two different
+user interfaces - ACP for graphical UIs and also a simple REPL for kicking the
+tyres from the commandline. A frontend only supplies the human's input and
+forwards the theatre's out-of-band controls (cancel, close) from wherever
+they can arrive; arbitration is shared. The ACP frontend is a server
+(:mod:`patchbay_llm.classic_theatre.acp_server`) that hosts one theatre per
+session; the REPL is a single theatre, thin enough to be only an example,
+wired up in ``examples/classic_theatre/repl/demo.py``.
 
 """

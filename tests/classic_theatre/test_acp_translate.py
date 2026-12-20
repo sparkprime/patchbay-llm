@@ -1,9 +1,9 @@
 """Contract tests for ACP translation helpers."""
 
-from patchbay_llm.classic_theatre.acp_theatre import (
+from patchbay_llm.classic_theatre.acp_server import (
     _event_to_acp,  # pyright: ignore[reportPrivateUsage]
 )
-from patchbay_llm.classic_theatre.acp_theatre import (
+from patchbay_llm.classic_theatre.acp_server import (
     _live_update_to_acp,  # pyright: ignore[reportPrivateUsage]
 )
 from patchbay_llm.classic_theatre.conversation import ASSISTANT, HUMAN
@@ -63,7 +63,7 @@ def test_event_message_assistant() -> None:
     eid = new_id()
     event = Event(
         id=eid,
-        ts=0.0,
+        timestamp=0.0,
         kind="message",
         content=(Media("text/plain", b"hello"),),
         author=ASSISTANT,
@@ -82,7 +82,7 @@ def test_event_thought_assistant() -> None:
     eid = new_id()
     event = Event(
         id=eid,
-        ts=0.0,
+        timestamp=0.0,
         kind="thought",
         content=(Media("text/plain", b"thinking"),),
         author=ASSISTANT,
@@ -99,7 +99,7 @@ def test_event_human_message() -> None:
     eid = new_id()
     event = Event(
         id=eid,
-        ts=0.0,
+        timestamp=0.0,
         kind="message",
         content=(Media("text/plain", b"hello"),),
         author=HUMAN,
@@ -113,7 +113,7 @@ def test_event_usage() -> None:
     """Usage event returns None (not surfaced)."""
     event = Event(
         id=new_id(),
-        ts=0.0,
+        timestamp=0.0,
         kind="usage",
         author=ASSISTANT,
         complete=True,
@@ -126,7 +126,7 @@ def test_event_turn_end() -> None:
     """turn_end event returns None (not surfaced)."""
     event = Event(
         id=new_id(),
-        ts=0.0,
+        timestamp=0.0,
         kind="turn_end",
         author=ASSISTANT,
         meta={"reason": "relinquished"},

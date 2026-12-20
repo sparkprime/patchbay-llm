@@ -7,7 +7,6 @@ from patchbay_llm.classic_theatre.conversation import (
     HUMAN,
     Conversation,
     append_event,
-    message,
     render,
     role_for,
     turn_at,
@@ -25,7 +24,7 @@ def _ev(
 ) -> Event:
     return Event(
         id=new_id(),
-        ts=time(),
+        timestamp=time(),
         kind=kind,
         content=content,
         author=author,
@@ -94,17 +93,6 @@ def test_turn_at_skips_usage_and_config_events() -> None:
     assert turn_at(state) == HUMAN
 
 
-def test_message_event_is_complete_and_authored() -> None:
-    """``message`` produces a complete, authored event carrying the text."""
-    e = message(HUMAN, "hello")
-    assert e.kind == "message"
-    assert e.complete is True
-    assert e.author == HUMAN
-    block = e.content[0]
-    assert isinstance(block, Media)
-    assert block.data == b"hello"
-
-
 def test_turn_end_event_carries_reason() -> None:
     """``turn_end`` records who relinquished and why."""
     e = turn_end(ASSISTANT, "relinquished")
@@ -138,7 +126,7 @@ def test_role_for_none_author_maps_to_user() -> None:
 def _content_ev(kind: str, author: str | None, *blocks: object) -> Event:
     return Event(
         id=EventId(str(new_id())),
-        ts=0.0,
+        timestamp=0.0,
         kind=kind,
         author=author,
         content=tuple(blocks),  # type: ignore[arg-type]

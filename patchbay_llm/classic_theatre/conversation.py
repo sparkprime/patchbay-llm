@@ -20,12 +20,11 @@ is why it lives with that shape rather than at the substrate level.
 """
 
 from time import time
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 from patchbay_llm.events import (
     ContentBlock,
     Event,
-    Media,
     PartialToolCall,
     Thought,
     new_id,
@@ -39,7 +38,6 @@ __all__ = [
     "ASSISTANT",
     "append_event",
     "turn_at",
-    "message",
     "turn_end",
     "role_for",
     "render",
@@ -81,31 +79,22 @@ def turn_at(state: Conversation) -> ParticipantName:
     return HUMAN
 
 
-def message(author: ParticipantName, text: str) -> Event:
-    """A complete ``message`` event authored by ``author``."""
-    return Event(
-        id=new_id(),
-        ts=time(),
-        kind="message",
-        content=(Media("text/plain", text.encode("utf-8")),),
-        author=author,
-        complete=True,
-    )
-
-
-def turn_end(participant: ParticipantName, reason: str = "relinquished") -> Event:
+def turn_end(
+    participant: ParticipantName, reason: str = "relinquished", **meta: Any
+) -> Event:
     """A ``turn_end`` event: ``participant`` relinquished the floor for ``reason``.
 
     ``meta.reason`` is one of ``relinquished`` (the participant chose to
     stop), ``cancelled`` (the theatre cut it off), ``cap`` (a limit was hit),
-    or ``error``.
+    or ``error``.  Extra `meta` keywords ride alongside -- e.g. the theatre
+    records what a failed participant raised as ``error=<detail>``.
     """
     return Event(
         id=new_id(),
-        ts=time(),
+        timestamp=time(),
         kind="turn_end",
         author=participant,
-        meta={"reason": reason},
+        meta={"reason": reason, **meta},
         complete=True,
     )
 

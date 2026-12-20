@@ -25,7 +25,7 @@ LLMs, etc. They are also partial events that are arriving via streaming, and the
 capability to turn a complete set of partial event updates into a fully formed
 event.
 
-There is no sequence of events defined here, such as a journal or a conversation
+There is no _sequence_ of events defined here, such as a journal or a conversation
 history. That is the responsibility of the theatre, which might use a linear
 arrangement, a DAG, a custom medium or whatever it needs to orchestrate the
 participants.

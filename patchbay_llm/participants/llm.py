@@ -3,10 +3,11 @@
 ``LlmParticipant`` is constructor-injected with the engine to call, the
 ``render`` function translating theatre state into a prompt (theatre-owned,
 since it depends on the theatre's state shape), the identity it answers to
-as ``author``, and the model/knobs to call with. ``act`` performs one
+as ``name``, and the model/knobs to call with. ``act`` performs one
 inference call, yields live updates as it streams, then the finished
-events -- ending, since there is no tool loop yet to continue, with its own
-``turn_end``.
+events.  With no tool loop yet to continue, one call is one turn.  It yields
+no ``turn_end``: the theatre supplies it, reading from the usage event's
+``stop`` whether the reply was cut off at ``max_output``.
 
 ``accumulate`` is the fold this participant uses to turn one model call's
 ``Delta`` stream into journal ``Event``s: it mints the ``EventId`` for each
@@ -42,7 +43,7 @@ async def accumulate(
         if isinstance(item, Finish):
             yield Event(
                 id=new_id(),
-                ts=time(),
+                timestamp=time(),
                 kind="usage",
                 author=author,
                 meta={"usage": item.usage, "stop": item.stop, "detail": item.detail},
@@ -54,7 +55,7 @@ async def accumulate(
             block = join(item.updates)
             yield Event(
                 id=item.id,
-                ts=time(),
+                timestamp=time(),
                 kind=item.kind,
                 content=(block,),
                 author=author,
@@ -73,11 +74,11 @@ class LlmParticipant:
         self,
         engine: InferEngine,
         render: Render,
-        author: str,
+        name: str,
         model: str,
         knobs: Knobs = Knobs(),
     ) -> None:
-        self.author = author
+        self.name = name
         self._engine = engine
         self._render = render
         self._model = model
@@ -87,15 +88,7 @@ class LlmParticipant:
         self, state: Sequence[Event]
     ) -> AsyncGenerator[Event | LiveUpdate, None]:
         """Render state, call the engine, and accumulate the reply."""
-        prompt = self._render(state, self.author)
+        prompt = self._render(state, self.name)
         request = Request(model=self._model, prompt=prompt, knobs=self._knobs)
-        async for item in accumulate(self._engine.run(request), self.author):
+        async for item in accumulate(self._engine.run(request), self.name):
             yield item
-        yield Event(
-            id=new_id(),
-            ts=time(),
-            kind="turn_end",
-            author=self.author,
-            meta={"reason": "relinquished"},
-            complete=True,
-        )

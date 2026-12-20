@@ -1,4 +1,4 @@
-"""ACP demo: wraps stdio, calls run_acp.
+"""ACP demo: wraps stdio, serves ACP via run_acp.
 
 Stdio is the only transport patchbay-llm speaks. A browser UI reaches this
 same agent by running it behind acp-demux, which owns the WebSocket layer
@@ -10,7 +10,7 @@ same agent by running it behind acp-demux, which owns the WebSocket layer
 import asyncio
 import sys
 
-from patchbay_llm.classic_theatre.acp_theatre import run_acp
+from patchbay_llm.classic_theatre.acp_server import run_acp
 from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
 from patchbay_llm.infer_engine.litellm import LitellmInferEngine
 from patchbay_llm.infer_engine.request import Effort, Knobs
@@ -27,7 +27,7 @@ async def main() -> None:
     participant = LlmParticipant(
         engine=engine,
         render=render,
-        author=ASSISTANT,
+        name=ASSISTANT,
         model="claude",
         knobs=Knobs(think=Effort.MEDIUM),
     )
