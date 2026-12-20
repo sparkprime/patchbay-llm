@@ -2,7 +2,9 @@
 
 An `AcpServer` is not a theatre but the manager of a set of them.  It speaks
 JSON-RPC over one transport, creates a theatre for each `session/new`, and
-routes every later request to its session by id; the theatres themselves are
+routes every later request to its session by id (`session/list` and
+`session/resume` work over the sessions this server holds; they live in
+memory, so a session does not outlive its server); the theatres themselves are
 the arbiter of :mod:`patchbay_llm.classic_theatre.theatre`, unchanged.  What
 the wire protocol adds is framing and two out-of-band controls.
 `session/prompt` offers text to the session's theatre through a `Rendezvous`
@@ -26,8 +28,11 @@ No persistence, no tools, no usage reporting yet.
 
 import asyncio
 import json
+import os
 import uuid
-from typing import Any, Awaitable, Callable
+from datetime import datetime, timezone
+from time import time
+from typing import Any, Awaitable, Callable, cast
 
 from patchbay_llm.classic_theatre.conversation import (
     ASSISTANT,
@@ -105,6 +110,11 @@ def _content_block(b: Media) -> dict[str, Any]:
     return {"type": "text", "text": b.data.decode("utf-8")}
 
 
+def _content_blocks(item: Event) -> list[dict[str, Any]]:
+    """Convert an Event's Media content to ACP ContentBlocks."""
+    return [_content_block(b) for b in item.content if isinstance(b, Media)]
+
+
 def _event_to_acp(item: Event) -> dict[str, Any] | None:
     """Convert an Event to an ACP update dict."""
     if item.author != ASSISTANT:
@@ -113,29 +123,51 @@ def _event_to_acp(item: Event) -> dict[str, Any] | None:
         return {
             "sessionUpdate": "agent_message",
             "messageId": item.id,
-            "content": [
-                _content_block(b) for b in item.content if isinstance(b, Media)
-            ],
+            "content": _content_blocks(item),
         }
     if item.kind == "thought":
         return {
             "sessionUpdate": "agent_thought",
             "messageId": item.id,
-            "content": [
-                _content_block(b) for b in item.content if isinstance(b, Media)
-            ],
+            "content": _content_blocks(item),
         }
     return None
 
 
+def _replay_to_acp(item: Event) -> dict[str, Any] | None:
+    """Convert a journalled Event to the update that replays it.
+
+    Unlike the live conversion this includes the human's own messages: they
+    are never echoed live, but a client rebuilding the transcript needs them.
+    """
+    if item.author == HUMAN and item.kind == "message":
+        return {
+            "sessionUpdate": "user_message",
+            "messageId": item.id,
+            "content": _content_blocks(item),
+        }
+    return _event_to_acp(item)
+
+
 def _state_update_running() -> dict[str, Any]:
     """The running-state notification: the model's turn has begun."""
-    return {"state": "running"}
+    return {"sessionUpdate": "state_update", "state": "running"}
 
 
-def _state_update_idle(stop_reason: str) -> dict[str, Any]:
-    """The idle-state notification: the theatre awaits the human again."""
-    return {"state": "idle", "stopReason": stop_reason}
+def _state_update_idle(stop_reason: str | None = None) -> dict[str, Any]:
+    """The idle-state notification: the theatre awaits the human again.
+
+    `stop_reason` is left out when no turn has ended yet (a fresh session).
+    """
+    update: dict[str, Any] = {"sessionUpdate": "state_update", "state": "idle"}
+    if stop_reason is not None:
+        update["stopReason"] = stop_reason
+    return update
+
+
+def _same_dir(a: str, b: str) -> bool:
+    """Whether two working-directory paths name the same directory."""
+    return os.path.normpath(a) == os.path.normpath(b)
 
 
 class Rendezvous:
@@ -198,11 +230,15 @@ class _Session:
         session_id: SessionId,
         participant: Participant,
         write_line: WriteLine,
+        cwd: str,
     ) -> None:
         self._session_id = session_id
         self._write_line = write_line
+        self._held: list[dict[str, Any]] | None = None
+        self.cwd = cwd
+        self.created_at = time()
         self.ready: asyncio.Future[None] | None = None
-        self.stop = "end_turn"
+        self.stop: str | None = None
         self.rendezvous = Rendezvous(on_armed=self._on_armed)
         self.theatre = Theatre(
             participants={
@@ -218,6 +254,49 @@ class _Session:
     def state(self) -> Conversation:
         """The session's journal, for inspection by tests and tooling."""
         return self.theatre.state
+
+    @property
+    def updated_at(self) -> float:
+        """When the session last did anything: its newest event, else its creation."""
+        if self.state:
+            return max(self.created_at, self.state[-1].timestamp)
+        return self.created_at
+
+    def info(self) -> dict[str, Any]:
+        """The session's `SessionInfo`, as `session/list` reports it."""
+        updated = datetime.fromtimestamp(self.updated_at, timezone.utc)
+        return {
+            "sessionId": self._session_id,
+            "cwd": self.cwd,
+            "updatedAt": updated.isoformat(),
+        }
+
+    async def resume(self, replay: bool) -> None:
+        """Bring a client up to date: optional history replay, then current state.
+
+        With `replay`, the journal so far goes out as history, then
+        `replay_complete`.  The theatre keeps running meanwhile; whatever it
+        says during the replay is held and sent after the marker, so
+        everything between request and marker is history.  Either way the
+        current foreground state follows, last.
+        """
+        if replay:
+            history = self.state
+            self._held = []
+            try:
+                for event in history:
+                    update = _replay_to_acp(event)
+                    if update is not None:
+                        await self._write(update)
+                await self._write({"sessionUpdate": "replay_complete"})
+                while self._held:  # no await between this check and the reset
+                    await self._write(self._held.pop(0))
+            finally:
+                self._held = None
+        if self.rendezvous.armed:
+            await self._write(_state_update_idle(self.stop))
+        else:
+            await self._write(_state_update_running())
 
     async def _human_source(self) -> str:
         """The theatre's view of the human's input: the cell."""
@@ -249,7 +328,7 @@ class _Session:
         if isinstance(item, Event):
             if item.kind == "turn_end":
                 if item.author == HUMAN:
-                    await self._update(_state_update_running())
+                    await self.update(_state_update_running())
                 else:
                     self.stop = _STOP_REASONS.get(
                         item.meta.get("reason", ""), "end_turn"
@@ -261,9 +340,16 @@ class _Session:
         else:
             update = _live_update_to_acp(item)
         if update is not None:
-            await self._update(update)
+            await self.update(update)
 
-    async def _update(self, update: dict[str, Any]) -> None:
+    async def update(self, update: dict[str, Any]) -> None:
+        """Send one live session/update notification, or hold it during a replay."""
+        if self._held is not None:
+            self._held.append(update)
+            return
+        await self._write(update)
+
+    async def _write(self, update: dict[str, Any]) -> None:
         """Write one session/update notification."""
         await self._write_line(_notify(self._session_id, update))
 
@@ -341,6 +427,10 @@ class AcpServer:
                 if session is not None:
                     session.theatre.cancel()
                 return None
+            case "session/list":
+                return self._session_list(req_id, params)
+            case "session/resume":
+                return await self._session_resume(req_id, params)
             case "session/close":
                 return self._session_close(req_id, params)
             case _:
@@ -373,7 +463,7 @@ class AcpServer:
             return _error(req_id, -32602, "cwd is required")
         session_id = str(uuid.uuid4())
         self.sessions[session_id] = _Session(
-            session_id, self._participant, self._write_line
+            session_id, self._participant, self._write_line, params["cwd"]
         )
         return _result(req_id, {"sessionId": session_id, "configOptions": []})
 
@@ -393,8 +483,42 @@ class AcpServer:
             return _error(req_id, -32002, "Session is not waiting for input")
         await session.ready
         session.ready = None
-        await self._write_line(_notify(session_id, _state_update_idle(session.stop)))
+        await session.update(_state_update_idle(session.stop or "end_turn"))
         return _result(req_id, {})
+
+    def _session_list(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """List the live sessions, newest activity first, in a single page."""
+        if params.get("cursor") is not None:
+            return _error(req_id, -32602, "Unknown cursor")
+        cwd = params.get("cwd")
+        sessions = [
+            s for s in self.sessions.values() if cwd is None or _same_dir(s.cwd, cwd)
+        ]
+        sessions.sort(key=lambda s: s.updated_at, reverse=True)
+        return _result(
+            req_id, {"sessions": [s.info() for s in sessions], "nextCursor": None}
+        )
+
+    async def _session_resume(
+        self, req_id: Any, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Re-attach to a live session, optionally replaying its history."""
+        session = self.sessions.get(params.get("sessionId", ""))
+        if session is None:
+            return _error(req_id, -32001, "Unknown session")
+        cwd = params.get("cwd")
+        if cwd is None:
+            return _error(req_id, -32602, "cwd is required")
+        if not _same_dir(session.cwd, cwd):
+            return _error(req_id, -32602, "cwd does not match the session's")
+        replay_from = params.get("replayFrom")
+        if replay_from is not None and not (
+            isinstance(replay_from, dict)
+            and cast(dict[str, Any], replay_from).get("type") == "start"
+        ):
+            return _error(req_id, -32602, "Unsupported replayFrom")
+        await session.resume(replay=replay_from is not None)
+        return _result(req_id, {"configOptions": []})
 
     def _session_close(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         session_id = params.get("sessionId", "")

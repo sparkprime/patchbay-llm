@@ -22,6 +22,6 @@ forwards the theatre's out-of-band controls (cancel, close) from wherever
 they can arrive; arbitration is shared. The ACP frontend is a server
 (:mod:`patchbay_llm.classic_theatre.acp_server`) that hosts one theatre per
 session; the REPL is a single theatre, thin enough to be only an example,
-wired up in ``examples/classic_theatre/repl/demo.py``.
+wired up in ``examples/classic_theatre/repl_demo.py``.
 
 """

@@ -4,7 +4,7 @@ over a terminal.
 Run::
 
     export OPENROUTER_API_KEY=sk-or-v1-...
-    ~/modular_agents/patchbay-llm/.venv/bin/python examples/classic_theatre/repl/demo.py
+    ~/modular_agents/patchbay-llm/.venv/bin/python examples/classic_theatre/repl_demo.py
 
 The REPL needs no machinery of its own, so everything is here: one theatre,
 the human and the model as equal participants in it, and three terminal

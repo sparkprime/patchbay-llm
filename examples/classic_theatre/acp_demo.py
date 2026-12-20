@@ -4,7 +4,7 @@ Stdio is the only transport patchbay-llm speaks. A browser UI reaches this
 same agent by running it behind acp-demux, which owns the WebSocket layer
 (and everything else a socket-shaped world needs)::
 
-    acp-demux run --port 4097 -- .venv/bin/python examples/classic_theatre/acp/demo.py
+    acp-demux run --port 4097 -- .venv/bin/python examples/classic_theatre/acp_demo.py
 """
 
 import asyncio
