@@ -45,7 +45,7 @@ from patchbay_llm.classic_theatre.conversation import (
     turn_at,
     turn_end,
 )
-from patchbay_llm.events import Event, Stop
+from patchbay_llm.events import Event, Stop, new_id
 from patchbay_llm.freeze import event_kind, join_partial
 from patchbay_llm.live_updates import LiveUpdate
 from patchbay_llm.participants import Participant
@@ -93,6 +93,7 @@ class Theatre:
         self._listener = listener
         self._turn: asyncio.Task[None] | None = None
         self._closing = False
+        self._cancel_next = False
 
     async def run(self) -> None:
         """Arbitrate until `close()`: hand the floor out, absorb what comes back."""
@@ -108,13 +109,31 @@ class Theatre:
             else:
                 await self._assistant_turn()
 
-    def cancel(self) -> bool:
+    def cancel(self, *, include_next: bool = False) -> bool:
         """Preempt the current model turn; `False` if the human holds the floor."""
         turn = self._turn
         if turn is None:
+            if include_next and turn_at(self.state) == ASSISTANT:
+                self._cancel_next = True
+                return True
             return False
-        turn.cancel()
-        return True
+        if not turn.done() and not turn.cancelling():
+            turn.cancel()
+            return True
+        return False
+
+    def change_config(self, key: str, value: str) -> None:
+        """Record a session setting; the next turn sees the updated journal."""
+        self.state = append_event(
+            self.state,
+            Event(
+                new_id(),
+                time(),
+                "config_change",
+                HUMAN,
+                meta={"key": key, "value": value},
+            ),
+        )
 
     def close(self) -> None:
         """End the performance: `run()` will return normally.
@@ -144,10 +163,14 @@ class Theatre:
         before = len(self.state)
         turn = asyncio.create_task(self._stream_assistant())
         self._turn = turn
+        if self._cancel_next:
+            self._cancel_next = False
+            turn.cancel()
         try:
             await asyncio.wait({turn})
         except asyncio.CancelledError:
-            turn.cancel()
+            if not turn.cancelling():
+                turn.cancel()
             await asyncio.wait({turn})  # let it journal its interruption
             raise
         finally:

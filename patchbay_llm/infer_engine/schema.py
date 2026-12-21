@@ -111,7 +111,7 @@ def _inline(
     return out
 
 
-def _rewrite(node: Mapping[str, Any]) -> dict[str, Any]:
+def _rewrite(node: Mapping[str, Any], require_optional: bool) -> dict[str, Any]:
     """Apply the portable rewrites and enforce the subset."""
     _check_keys(node)
 
@@ -120,7 +120,10 @@ def _rewrite(node: Mapping[str, Any]) -> dict[str, Any]:
     }
 
     if "anyOf" in out:
-        out["anyOf"] = [_rewrite(x) if isinstance(x, dict) else x for x in out["anyOf"]]
+        out["anyOf"] = [
+            _rewrite(x, require_optional) if isinstance(x, dict) else x
+            for x in out["anyOf"]
+        ]
 
     type_ = out.get("type")
 
@@ -133,12 +136,15 @@ def _rewrite(node: Mapping[str, Any]) -> dict[str, Any]:
             new_props: dict[str, Any] = {}
             new_required: list[str] = []
             for name, sub in props.items():
-                rewritten = _rewrite(sub) if isinstance(sub, dict) else sub
+                rewritten = (
+                    _rewrite(sub, require_optional) if isinstance(sub, dict) else sub
+                )
                 if name in existing_required:
                     new_props[name] = rewritten
                 else:
                     new_props[name] = {"anyOf": [rewritten, {"type": "null"}]}
-                new_required.append(name)
+                if require_optional or name in existing_required:
+                    new_required.append(name)
             out["properties"] = new_props
             out["required"] = new_required
 
@@ -152,18 +158,23 @@ def _rewrite(node: Mapping[str, Any]) -> dict[str, Any]:
             items = out["items"]
             if isinstance(items, list):
                 raise Unsupported(["items (tuple form)"])
-            out["items"] = _rewrite(items) if isinstance(items, dict) else items
+            out["items"] = (
+                _rewrite(items, require_optional) if isinstance(items, dict) else items
+            )
 
     return out
 
 
-def normalise(schema: Mapping[str, Any]) -> Mapping[str, Any]:
+def normalise(
+    schema: Mapping[str, Any], *, require_optional: bool = True
+) -> Mapping[str, Any]:
     """Normalise a JSON Schema into the portable subset.
 
-    Raises :class:`Unsupported` if any keyword outside the subset is present.
+    Execution may allow omission as well as null for optional properties by
+    passing require_optional=False. Providers use the stricter default.
     """
     defs = schema.get("$defs") or schema.get("definitions") or {}
     if not isinstance(defs, dict):
         raise Unsupported(["$defs"])
     inlined = _inline(dict(schema), defs, ())
-    return _rewrite(inlined)
+    return _rewrite(inlined, require_optional)

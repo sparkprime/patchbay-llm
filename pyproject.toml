@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["patchbay_llm"]
+include = ["patchbay_llm", "patchbay_llm.*"]
 
 [project]
 name = "patchbay-llm"
@@ -13,6 +13,7 @@ description = "Re-usable algorithms and utilities for advanced LLM / agentic pro
 requires-python = ">=3.12"
 
 dependencies = [
+    "jsonschema>=4",
     "litellm",
 ]
 
@@ -26,6 +27,7 @@ dev = [
     "black == 26.5.1",
     "isort == 8.0.1",
     "pylint == 4.0.6",
+    "types-jsonschema",
 ]
 
 [project.scripts]
@@ -93,5 +95,4 @@ disable = [
 enable = [
   "useless-suppression",
 ]
-
 

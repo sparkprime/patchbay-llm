@@ -13,7 +13,7 @@ event a cancelled slot resolves to.
 """
 
 import json
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, cast
 
 from patchbay_llm.events import (
     ContentBlock,
@@ -104,8 +104,10 @@ def join(updates: Sequence[LiveUpdate]) -> Shown:
         return _tool_result(updates)
     if kind is ToolCallUpdate:
         call_id, tool, args = _tool_call_fields(updates)
-        parsed: Mapping[str, Any] = json.loads(args) if args else {}
-        return ToolCall(call_id, tool, parsed)
+        parsed: object = json.loads(args) if args else {}
+        if not isinstance(parsed, dict):
+            raise ValueError("tool call arguments must be a JSON object")
+        return ToolCall(call_id, tool, cast(dict[str, Any], parsed))
     raise ValueError(f"unknown update kind: {kind.__name__}")
 
 

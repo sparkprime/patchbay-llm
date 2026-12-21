@@ -20,7 +20,7 @@ is why it lives with that shape rather than at the substrate level.
 """
 
 from time import time
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from patchbay_llm.events import (
     ContentBlock,
@@ -28,6 +28,8 @@ from patchbay_llm.events import (
     Media,
     PartialToolCall,
     Thought,
+    ToolCall,
+    ToolResult,
     new_id,
 )
 from patchbay_llm.infer_engine.prompt import Message, Part, Prompt, Role
@@ -67,16 +69,10 @@ def turn_at(state: Conversation) -> ParticipantName:
     one, the last author of a content event is the speaker whose turn just
     ended -- both collapse to the same answer under strict alternation.
     """
-    if not state:
-        return HUMAN
-    last_author: str | None = None
     for e in reversed(state):
         if e.kind == "turn_end" or e.kind in _CONTENT_KINDS:
-            last_author = e.author
-            break
-    assert last_author is not None
-    if last_author == HUMAN:
-        return ASSISTANT
+            assert e.author is not None
+            return ASSISTANT if e.author == HUMAN else HUMAN
     return HUMAN
 
 
@@ -143,13 +139,62 @@ def render(
     here would be a second, drifting copy of the same rule.
     """
     messages: list[Message] = []
+    pending: dict[str, None] = {}
     for e in state:
+        if e.kind == "turn_end" and pending:
+            messages.append(_interrupted_results(pending))
+            pending.clear()
         if e.kind not in _CONTENT_KINDS:
             continue
         role = role_for(e.author, llm_author)
         parts = tuple(p for b in e.content if (p := _promptable(b)) is not None)
+        if e.kind == "tool_result":
+            results: list[ToolResult] = []
+            for part in parts:
+                if isinstance(part, ToolResult) and part.call in pending:
+                    del pending[part.call]
+                    if not e.complete:
+                        part = ToolResult(
+                            part.call,
+                            part.content + (Media("text/plain", b"[interrupted]"),),
+                            True,
+                        )
+                    results.append(part)
+            if results:
+                messages.append(Message("user", tuple(results)))
+            continue
+        if not e.complete and not parts:
+            continue
+        calls = [p for p in parts if isinstance(p, ToolCall)]
+        # Adjacent assistant blocks in a model reply share one tool-call batch.
+        if (
+            role == "llm"
+            and (calls or pending)
+            and messages
+            and messages[-1].role == "llm"
+        ):
+            previous = messages.pop()
+            parts = previous.parts + parts
+        elif pending:
+            messages.append(_interrupted_results(pending))
+            pending.clear()
+        pending.update(dict.fromkeys(p.id for p in calls))
         messages.append(Message(role, parts))
+    if pending:
+        messages.append(_interrupted_results(pending))
     directives: tuple[Part, ...] = ()
     if system_prompt:
         directives = (Media("text/plain", system_prompt.encode()),)
     return Prompt(directives=directives, messages=tuple(messages))
+
+
+def _interrupted_results(pending: Mapping[str, None]) -> Message:
+    return Message(
+        "user",
+        tuple(
+            ToolResult(
+                call, (Media("text/plain", b"Tool execution was interrupted."),), True
+            )
+            for call in pending
+        ),
+    )

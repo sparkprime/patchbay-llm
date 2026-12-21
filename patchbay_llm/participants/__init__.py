@@ -7,7 +7,7 @@ that calls it.  Satisfaction is structural: there is no base class to
 inherit.  ``Participant`` below is a Protocol for type checkers only.
 """
 
-from typing import AsyncIterator, Protocol, Sequence
+from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
 from patchbay_llm.events import Event
 from patchbay_llm.live_updates import LiveUpdate
@@ -15,6 +15,7 @@ from patchbay_llm.live_updates import LiveUpdate
 __all__ = ["Participant"]
 
 
+@runtime_checkable
 class Participant(Protocol):
     """Anything that can hold the floor in a theatre: a name and a turn's stream."""
 

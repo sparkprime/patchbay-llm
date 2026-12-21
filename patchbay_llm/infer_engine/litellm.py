@@ -714,6 +714,7 @@ def _merge(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             not content
             and not msg.get("tool_calls")
             and not msg.get("reasoning_content")
+            and not msg.get("thinking_blocks")
         ):
             continue
         if out and out[-1].get("role") == role and role != "tool":
@@ -727,7 +728,11 @@ def _merge(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cur_list = (
                 content if isinstance(content, list) else _to_content_list(content)
             )
-            prev["content"] = prev_list + cur_list
+            if prev_list or cur_list:
+                prev["content"] = prev_list + cur_list
+            for field in ("thinking_blocks", "tool_calls"):
+                if field in msg:
+                    prev[field] = prev.get(field, []) + msg[field]
         else:
             out.append(dict(msg))
     return out

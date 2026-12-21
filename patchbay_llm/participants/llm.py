@@ -7,8 +7,9 @@ as ``name``, the model/knobs to call with, and an optional
 ``system_prompt``.  The participant owns the system prompt as data and hands
 it to ``render``, which decides how it appears in the prompt. ``act`` performs one
 inference call, yields live updates as it streams, then the finished
-events.  With no tool loop yet to continue, one call is one turn.  It yields
-no ``turn_end``: the theatre supplies it, reading from the usage event's
+events. Agent participants can call ``step`` repeatedly and supply a system
+prompt for the active mode. It yields no ``turn_end``: the theatre supplies
+it, reading from the usage event's
 ``stop`` whether the reply was cut off at ``max_output``.
 
 ``accumulate`` is the fold this participant uses to turn one model call's
@@ -27,7 +28,7 @@ from patchbay_llm.freeze import join
 from patchbay_llm.infer_engine.delta import Delta, Finish
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.prompt import Prompt
-from patchbay_llm.infer_engine.request import Knobs, Request
+from patchbay_llm.infer_engine.request import Knobs, Request, Tool
 from patchbay_llm.infer_engine.stream import SlotComplete, stream_live_updates
 from patchbay_llm.live_updates import LiveUpdate
 
@@ -92,7 +93,24 @@ class LlmParticipant:
         self, state: Sequence[Event]
     ) -> AsyncGenerator[Event | LiveUpdate, None]:
         """Render state, call the engine, and accumulate the reply."""
-        prompt = self._render(state, self.name, self._system_prompt)
-        request = Request(model=self._model, prompt=prompt, knobs=self._knobs)
+        async for item in self.step(state):
+            yield item
+
+    async def step(
+        self,
+        state: Sequence[Event],
+        *,
+        model: str | None = None,
+        knobs: Knobs | None = None,
+        tools: tuple[Tool, ...] = (),
+        system_prompt: str | None = None,
+    ) -> AsyncGenerator[Event | LiveUpdate, None]:
+        """Run one inference step, optionally overriding the session defaults."""
+        if system_prompt is None:
+            system_prompt = self._system_prompt
+        prompt = self._render(state, self.name, system_prompt)
+        request = Request(
+            model or self._model, prompt, tools=tools, knobs=knobs or self._knobs
+        )
         async for item in accumulate(self._engine.run(request), self.name):
             yield item

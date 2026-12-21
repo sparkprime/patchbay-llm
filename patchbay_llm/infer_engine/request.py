@@ -47,13 +47,21 @@ class Knobs:
 
 @dataclass(frozen=True)
 class Tool:
-    """A tool the model may call.  ``params`` is a JSON Schema, normalised."""
+    """A tool the model may call.
+
+    ``params`` uses the strict schema sent to providers; ``input_params`` also
+    permits omission of properties that the original definition made optional.
+    """
 
     name: str
     description: str
     params: Mapping[str, Any]
+    input_params: Mapping[str, Any] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "input_params", normalise(self.params, require_optional=False)
+        )
         object.__setattr__(self, "params", normalise(self.params))
 
 
