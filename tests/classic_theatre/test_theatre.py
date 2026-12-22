@@ -11,8 +11,13 @@ from typing import AsyncGenerator, Sequence
 
 import pytest
 
-from patchbay_llm.classic_theatre.conversation import ASSISTANT, HUMAN
-from patchbay_llm.classic_theatre.theatre import Item, Listener, Theatre
+from patchbay_llm.classic_theatre.theatre import (
+    ASSISTANT,
+    HUMAN,
+    Item,
+    Listener,
+    Theatre,
+)
 from patchbay_llm.events import Event, EventId, Media, Stop, new_id
 from patchbay_llm.live_updates import MessageUpdate
 from patchbay_llm.participants.human import HumanParticipant, Source

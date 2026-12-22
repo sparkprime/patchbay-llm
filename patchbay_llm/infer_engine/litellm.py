@@ -102,8 +102,15 @@ class LitellmCatalogue(Catalogue):
     def facts(self, model: str) -> Facts:
         full = self._full(model)
         entry = litellm.model_cost.get(full, {})
-        window = int(entry.get("max_input_tokens", 0))
-        max_output = int(entry.get("max_output_tokens", 0))
+        limits = entry
+        if not limits.get("max_input_tokens"):
+            # LiteLLM can resolve limits for provider aliases absent from model_cost.
+            try:
+                limits = litellm.get_model_info(full)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # LiteLLM also raises a bare Exception for unknown models.
+        window = int(limits.get("max_input_tokens") or 0)
+        max_output = int(limits.get("max_output_tokens") or 0)
         provider = full.split("/")[0] if "/" in full else ""
         is_anthropic = provider == "anthropic"
         thinking = _ANTHROPIC_THINKING if is_anthropic else _NO_THINKING

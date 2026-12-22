@@ -2,25 +2,32 @@
 
 import asyncio
 import json
+from io import StringIO
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 import pytest
 
-from patchbay_llm.classic_theatre.acp_server import AcpServer, SessionEnv
-from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
+from patchbay_llm.acp.server import (
+    AcpServer,
+    AgentFactory,
+    ReadLine,
+    SessionEnv,
+    WriteLine,
+)
+from patchbay_llm.acp.stdio import run_acp_stdio
+from patchbay_llm.classic_theatre.participant_llm import LlmParticipant, Mode, Settings
+from patchbay_llm.classic_theatre.theatre import ASSISTANT
 from patchbay_llm.events import Media, Stop, ToolResult, Usage
 from patchbay_llm.infer_engine.delta import CallDelta, Delta, Finish, SlotEnd, TextDelta
 from patchbay_llm.infer_engine.engine import InferEngine
 from patchbay_llm.infer_engine.request import Effort, Request
 from patchbay_llm.infer_engine.validation import check
-from patchbay_llm.participants.agent import AgentParticipant, Mode, Settings
-from patchbay_llm.participants.llm import LlmParticipant
 from patchbay_llm.tools import toolbox
 from patchbay_llm.tools.examples import CALCULATOR, CLOCK
 from patchbay_llm.tools.jobs import job_tools
 from patchbay_llm.tools.process import BASH
-from patchbay_llm.tools.runner import Runner
+from patchbay_llm.tools.runner import Job, Phase, Runner
 
 
 class Script(InferEngine):
@@ -38,6 +45,51 @@ class Script(InferEngine):
     async def _stream(self, reply: tuple[Delta, ...]) -> AsyncIterator[Delta]:
         for delta in reply:
             yield delta
+
+
+async def test_stdio_builds_a_runner_for_each_session(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Stdio setup creates isolated runners and enables job tools by mode."""
+    monkeypatch.setattr("sys.stdin", StringIO("request\n"))
+
+    async def ignore_job(_job: Job, _phase: Phase, _data: bytes) -> None:
+        pass
+
+    async def serve(
+        read: ReadLine, write: WriteLine, make_participant: AgentFactory
+    ) -> None:
+        assert await read() == "request"
+        assert await read() is None
+        await write("response")
+        first = make_participant(SessionEnv("first", tmp_path, ignore_job))
+        second = make_participant(SessionEnv("second", tmp_path, ignore_job))
+        assert isinstance(first, LlmParticipant) and isinstance(second, LlmParticipant)
+        try:
+            assert first.runner is not second.runner
+            assert first.runner.cwd == second.runner.cwd == tmp_path.resolve()
+            assert first.runner.spill_dir != second.runner.spill_dir
+            assert first.modes["build"].tools == ("calculator", "job_wait", "job_kill")
+            assert first.modes["example"].tools == ("calculator",)
+            assert first.tools["job_wait"] is not second.tools["job_wait"]
+            assert first.settings(()).mode == "example"
+        finally:
+            await first.runner.close()
+            await second.runner.close()
+
+    monkeypatch.setattr("patchbay_llm.acp.stdio.run_acp", serve)
+    await run_acp_stdio(
+        engine=Script(),
+        tools=(CALCULATOR,),
+        modes={
+            "build": Mode("Build", ("calculator",)),
+            "example": Mode("Example", ("calculator",)),
+        },
+        models=("model",),
+        settings=Settings("model", "example"),
+        job_control_modes=("build",),
+    )
+    assert capsys.readouterr().out == "response\n"
 
 
 def finish(stop: Stop = Stop.END) -> Finish:
@@ -67,7 +119,7 @@ class Client:
             self.aggregate.append(packet)
             self.updates.put_nowait(packet["params"]["update"])
 
-        def make_agent(env: SessionEnv) -> AgentParticipant:
+        def make_agent(env: SessionEnv) -> LlmParticipant:
             runner = Runner(
                 env.cwd,
                 spill=coding,
@@ -82,10 +134,9 @@ class Client:
                 if coding
                 else toolbox((CALCULATOR, CLOCK))
             )
-            return AgentParticipant(
-                LlmParticipant(
-                    engine, render, ASSISTANT, "a", system_prompt="Default prompt"
-                ),
+            return LlmParticipant(
+                engine,
+                ASSISTANT,
                 runner,
                 tools,
                 {

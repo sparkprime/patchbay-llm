@@ -2,12 +2,19 @@
 
 import asyncio
 import json
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Sequence
 
 import pytest
 
-from patchbay_llm.classic_theatre.acp_server import AcpServer, run_acp
-from patchbay_llm.classic_theatre.conversation import ASSISTANT, render
+from patchbay_llm.acp.server import (
+    AcpServer,
+    AgentFactory,
+    SessionEnv,
+    run_acp,
+)
+from patchbay_llm.classic_theatre.participant_llm import accumulate
+from patchbay_llm.classic_theatre.theatre import ASSISTANT
+from patchbay_llm.events import Event
 from patchbay_llm.infer_engine.delta import (
     Delta,
     Finish,
@@ -17,8 +24,10 @@ from patchbay_llm.infer_engine.delta import (
     Usage,
 )
 from patchbay_llm.infer_engine.engine import InferEngine
+from patchbay_llm.infer_engine.prompt import Prompt
 from patchbay_llm.infer_engine.request import Request
-from patchbay_llm.participants.llm import LlmParticipant
+from patchbay_llm.live_updates import LiveUpdate
+from patchbay_llm.participants import Participant
 
 
 class FakeEngine(InferEngine):
@@ -60,8 +69,32 @@ class _HangingEngine(InferEngine):
         await self._hang.wait()  # never set; only cancellation ends this
 
 
-def _participant(engine: InferEngine) -> LlmParticipant:
-    return LlmParticipant(engine=engine, render=render, name=ASSISTANT, model="claude")
+class _PlainParticipant:
+    """Exercise ACP's generic participant path without agent configuration."""
+
+    name = ASSISTANT
+
+    def __init__(self, engine: InferEngine) -> None:
+        self._engine = engine
+
+    def act(self, state: Sequence[Event]) -> AsyncIterator[Event | LiveUpdate]:
+        """Stream the scripted reply independently of the journal."""
+        del state
+        return accumulate(self._engine.run(Request("claude", Prompt())), self.name)
+
+
+def _participant(engine: InferEngine) -> Participant:
+    return _PlainParticipant(engine)
+
+
+def _agent_factory(engine: InferEngine) -> AgentFactory:
+    """Wrap an engine as a v2 agent factory that ignores its environment."""
+
+    def make(env: SessionEnv) -> Participant:
+        del env
+        return _participant(engine)
+
+    return make
 
 
 class _Capturer:
@@ -518,6 +551,111 @@ async def test_session_list_drops_closed_sessions() -> None:
     response = await server.handle(_request(3, "session/list"))
     assert response is not None
     assert response["result"]["sessions"] == []
+
+
+@pytest.mark.asyncio
+async def test_initialize_advertises_the_title_capability() -> None:
+    """initialize advertises `session/set_title` in both protocol flavors."""
+    for participant in (_participant(FakeEngine([])), _agent_factory(FakeEngine([]))):
+        server = AcpServer(participant, _Capturer().capture)
+        response = await server.handle(_request(1, "initialize"))
+        assert response is not None
+        assert response["result"]["capabilities"]["session"]["title"] == {}
+
+
+@pytest.mark.asyncio
+async def test_set_title_normalizes_notifies_and_lists() -> None:
+    """set_title stores a normalized title, notifies, and lists it back."""
+    cap = _Capturer()
+    server = AcpServer(_participant(FakeEngine([])), cap.capture)
+    sid = await _new_session(server)
+
+    response = await server.handle(
+        _request(2, "session/set_title", sessionId=sid, title="  Fix  the\nlogin\tbug ")
+    )
+    assert response is not None
+    assert response["result"] == {"title": "Fix the login bug"}
+    assert _updates(cap) == [
+        {"sessionUpdate": "session_info_update", "title": "Fix the login bug"}
+    ]
+
+    response = await server.handle(_request(3, "session/list"))
+    assert response is not None
+    assert [s["title"] for s in response["result"]["sessions"]] == ["Fix the login bug"]
+
+    response = await server.handle(
+        _request(4, "session/set_title", sessionId=sid, title="Second title")
+    )
+    assert response is not None
+    assert response["result"] == {"title": "Second title"}
+    assert server.sessions[sid].title == "Second title"
+
+    response = await server.handle(
+        _request(5, "session/set_title", sessionId="nope", title="x")
+    )
+    assert response is not None
+    assert response["error"]["code"] == -32001
+    await _shutdown(server)
+
+
+@pytest.mark.asyncio
+async def test_set_title_rejects_bad_requests() -> None:
+    """Unknown sessions (v2) and blank or non-string titles are refused."""
+    server = AcpServer(_agent_factory(FakeEngine([])), _Capturer().capture)
+    sid = await _new_session(server)
+
+    async def error(**params: Any) -> dict[str, Any]:
+        response = await server.handle(_request(2, "session/set_title", **params))
+        assert response is not None
+        assert "error" in response
+        return response["error"]
+
+    assert await error(sessionId="nope", title="t") == {
+        "code": -32002,
+        "message": "Unknown session",
+        "data": {"sessionId": "nope"},
+    }
+    assert (await error(sessionId=sid))["code"] == -32602
+    assert (await error(sessionId=sid, title=None))["code"] == -32602
+    assert (await error(sessionId=sid, title=42))["code"] == -32602
+    assert (await error(sessionId=sid, title=" \n\t "))["code"] == -32602
+
+    response = await server.handle(_request(3, "session/close", sessionId=sid))
+    assert response is not None
+    assert "error" not in response
+
+
+@pytest.mark.asyncio
+async def test_set_title_works_while_a_turn_runs() -> None:
+    """Retitling is out-of-band: it succeeds mid-turn."""
+    engine = _HangingEngine()
+    server = AcpServer(_participant(engine), _Capturer().capture)
+    sid = await _new_session(server)
+    prompt = asyncio.create_task(
+        server.handle(
+            _request(
+                2,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[{"type": "text", "text": "hi"}],
+            )
+        )
+    )
+    async with asyncio.timeout(5):
+        await engine.chunk_sent.wait()  # the model's turn is now mid-flight
+
+    response = await server.handle(
+        _request(3, "session/set_title", sessionId=sid, title="mid-turn rename")
+    )
+    assert response is not None
+    assert response["result"] == {"title": "mid-turn rename"}
+    assert server.sessions[sid].title == "mid-turn rename"
+
+    server.sessions[sid].cancel()
+    response = await prompt
+    assert response is not None
+    assert "error" not in response
+    await _shutdown(server)
 
 
 @pytest.mark.asyncio

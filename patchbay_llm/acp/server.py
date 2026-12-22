@@ -10,7 +10,8 @@ the wire protocol adds is framing and two out-of-band controls.
 In ACP v2, `session/prompt` holds messages until the human has the floor and
 acknowledges them at insertion. Legacy callers use a single input cell.
 `session/cancel` preempts the model's turn wherever it is; `session/close`
-closes the theatre outright.
+closes the theatre outright; `session/set_title` retitles a session without
+touching its turn.
 
 Each session runs one long-lived theatre task, which is what lets the
 reader answer control messages at any time rather than only inside a turn.
@@ -33,17 +34,18 @@ from pathlib import Path
 from time import time
 from typing import Any, Awaitable, Callable, cast
 
-from patchbay_llm.classic_theatre.acp_tools import AcpTools, Change
-from patchbay_llm.classic_theatre.conversation import (
+from patchbay_llm.acp.tool_updates import Change, ToolUpdates
+from patchbay_llm.classic_theatre.participant_llm import LlmParticipant
+from patchbay_llm.classic_theatre.theatre import (
     ASSISTANT,
     HUMAN,
     Conversation,
+    Item,
+    Theatre,
 )
-from patchbay_llm.classic_theatre.theatre import Item, Theatre
 from patchbay_llm.events import Event, Media, Thought, ToolCall, ToolResult
 from patchbay_llm.live_updates import LiveUpdate, MessageUpdate, ThoughtUpdate
 from patchbay_llm.participants import Participant
-from patchbay_llm.participants.agent import AgentParticipant
 from patchbay_llm.participants.human import HumanParticipant
 from patchbay_llm.tools.runner import Job, JobListener, Phase
 
@@ -197,6 +199,11 @@ def _same_dir(a: str, b: str) -> bool:
     return os.path.normpath(a) == os.path.normpath(b)
 
 
+def _normalize_title(title: str) -> str:
+    """Trim a session title and collapse its whitespace to single spaces."""
+    return " ".join(title.split())
+
+
 class Rendezvous:
     """The human's input cell: one slot, armed only while the theatre waits.
 
@@ -265,7 +272,7 @@ class _Session:
         self._replaying = asyncio.Lock()
         self._tool_lock = asyncio.Lock()
         self._shutdown: asyncio.Task[None] | None = None
-        self._tools = AcpTools()
+        self._tool_updates = ToolUpdates()
         self.v2 = v2
         self.foreground = False
         self.closing = False
@@ -273,15 +280,16 @@ class _Session:
         self._inserting: _Prompt | None = None
         self.cwd = cwd
         self.created_at = time()
+        self.title: str | None = None
         self.ready: asyncio.Future[None] | None = None
         self.stop: str | None = None
         self._turn_error: str | None = None
-        self.agent: AgentParticipant | None = None
+        self.agent: LlmParticipant | None = None
         if not isinstance(participant, Participant):
             participant = participant(
                 SessionEnv(session_id, Path(cwd).resolve(), self._listen_job)
             )
-        if isinstance(participant, AgentParticipant):
+        if isinstance(participant, LlmParticipant):
             self.agent = participant
         self.rendezvous = Rendezvous(on_armed=self._on_armed)
         self.theatre = Theatre(
@@ -309,11 +317,14 @@ class _Session:
     def info(self) -> dict[str, Any]:
         """The session's `SessionInfo`, as `session/list` reports it."""
         updated = datetime.fromtimestamp(self.updated_at, timezone.utc)
-        return {
+        info: dict[str, Any] = {
             "sessionId": self._session_id,
             "cwd": self.cwd,
             "updatedAt": updated.isoformat(),
         }
+        if self.title is not None:
+            info["title"] = self.title
+        return info
 
     async def resume(self, replay: bool) -> None:
         """Bring a client up to date: optional history replay, then current state.
@@ -331,7 +342,7 @@ class _Session:
                     if event.kind == "tool_call":
                         for block in event.content:
                             if isinstance(block, ToolCall):
-                                history.extend(self._tools.replay(block.id))
+                                history.extend(self._tool_updates.replay(block.id))
                     elif (update := _replay_to_acp(event)) is not None:
                         history.append(update)
                 self._held = []
@@ -390,7 +401,7 @@ class _Session:
             else _state_update_idle(self.stop)
         )
         if self.agent is not None:
-            update["background"] = self._tools.background()
+            update["background"] = self._tool_updates.background()
         if not self.foreground and self.stop == "error":
             update["error"] = {
                 "code": -32603,
@@ -425,7 +436,7 @@ class _Session:
 
     def stop_job(self, *, call_id: str = "", terminal_id: str = "") -> bool:
         """Accept a tool-specific cancellation without cancelling the turn."""
-        job = self._tools.get(call_id=call_id, terminal_id=terminal_id)
+        job = self._tool_updates.get(call_id=call_id, terminal_id=terminal_id)
         return (
             job is not None and self.agent is not None and self.agent.runner.stop(job)
         )
@@ -483,7 +494,7 @@ class _Session:
 
     async def _listen_job(self, job: Job, phase: Phase, data: bytes) -> None:
         async with self._tool_lock:
-            updates, change = self._tools.observe(job, phase, data)
+            updates, change = self._tool_updates.observe(job, phase, data)
             for update in updates:
                 await self.update(update)
             if change is Change.BACKGROUND:
@@ -512,7 +523,7 @@ class _Session:
                         self.stop = "error"
                         self._turn_error = str(item.meta.get("error", ""))[:1000]
                     status = "cancelled" if self.stop == "cancelled" else "failed"
-                    for patch in self._tools.finish_pending(status):
+                    for patch in self._tool_updates.finish_pending(status):
                         await self.update(patch)
                     if not self.v2:
                         self.foreground = False
@@ -527,9 +538,11 @@ class _Session:
                         if self.agent is not None
                         else None
                     )
-                    await self.update(self._tools.pending(block, definition))
+                    await self.update(self._tool_updates.pending(block, definition))
                 elif isinstance(block, ToolResult):
-                    if (final := self._tools.unstarted_result(block)) is not None:
+                    if (
+                        final := self._tool_updates.unstarted_result(block)
+                    ) is not None:
                         await self.update(final)
         else:
             update = _live_update_to_acp(item)
@@ -646,6 +659,8 @@ class AcpServer:
                 return await self._session_close(req_id, params)
             case "session/set_config_option":
                 return await self._set_config_option(req_id, params)
+            case "session/set_title":
+                return await self._set_title(req_id, params)
             case "tool_call/cancel" | "terminal/cancel" as method:
                 return self._cancel_job(req_id, params, method)
             case _:
@@ -669,7 +684,7 @@ class AcpServer:
             {
                 "protocolVersion": 2 if self._v2 else "2",
                 "info": {"name": "patchbay-llm", "version": "0.1.0"},
-                "capabilities": {"session": {}},
+                "capabilities": {"session": {"title": {}}},
             },
         )
 
@@ -816,6 +831,26 @@ class AcpServer:
             {"sessionUpdate": "config_option_update", "configOptions": options}
         )
         return _result(req_id, {"configOptions": session.config_options()})
+
+    async def _set_title(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Retitle a session: normalize the title, persist it, confirm it.
+
+        Retitling is out-of-band -- it never touches the theatre, so it is
+        safe mid-turn.  Other clients hear the new title through the
+        `session_info_update` notification, and `session/list` reports it.
+        """
+        session = self.sessions.get(params.get("sessionId", ""))
+        if session is None or session.closing:
+            return self._missing_session(req_id, params)
+        raw = params.get("title")
+        if not isinstance(raw, str):
+            return _error(req_id, -32602, "title is required")
+        title = _normalize_title(raw)
+        if not title:
+            return _error(req_id, -32602, "title must not be empty")
+        session.title = title
+        await session.update({"sessionUpdate": "session_info_update", "title": title})
+        return _result(req_id, {"title": title})
 
     def _cancel_job(
         self, req_id: Any, params: dict[str, Any], method: str

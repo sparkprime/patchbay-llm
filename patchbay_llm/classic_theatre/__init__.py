@@ -20,7 +20,7 @@ user interfaces - ACP for graphical UIs and also a simple REPL for kicking the
 tyres from the commandline. A frontend only supplies the human's input and
 forwards the theatre's out-of-band controls (cancel, close) from wherever
 they can arrive; arbitration is shared. The ACP frontend is a server
-(:mod:`patchbay_llm.classic_theatre.acp_server`) that hosts one theatre per
+(:mod:`patchbay_llm.acp.server`) that hosts one theatre per
 session; the REPL is a single theatre, thin enough to be only an example,
 wired up in ``examples/classic_theatre/repl_demo.py``.
 

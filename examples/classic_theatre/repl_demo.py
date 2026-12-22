@@ -1,5 +1,4 @@
-"""Demo: a minimal REPL theatre -- a back-and-forth conversation with an LLM
-over a terminal.
+"""Demo: a terminal conversation with an agent that has calculator and clock tools.
 
 Run::
 
@@ -29,16 +28,25 @@ import asyncio
 import os
 import signal
 import sys
+from pathlib import Path
 from types import FrameType
 
-from patchbay_llm.classic_theatre.conversation import ASSISTANT, HUMAN, render
-from patchbay_llm.classic_theatre.theatre import Item, Listener, Theatre
-from patchbay_llm.events import Event
+from patchbay_llm.classic_theatre.participant_llm import LlmParticipant, Mode, Settings
+from patchbay_llm.classic_theatre.theatre import (
+    ASSISTANT,
+    HUMAN,
+    Item,
+    Listener,
+    Theatre,
+)
+from patchbay_llm.events import Event, ToolCall
 from patchbay_llm.infer_engine.litellm import LitellmInferEngine
 from patchbay_llm.infer_engine.request import Effort, Knobs
 from patchbay_llm.live_updates import MessageUpdate, ThoughtUpdate
 from patchbay_llm.participants.human import HumanParticipant
-from patchbay_llm.participants.llm import LlmParticipant
+from patchbay_llm.tools import toolbox
+from patchbay_llm.tools.examples import CALCULATOR, CLOCK
+from patchbay_llm.tools.runner import Runner
 
 DEFAULT_MODELS: dict[str, str] = {
     "claude": "openrouter/anthropic/claude-haiku-4.5",
@@ -56,10 +64,8 @@ def terminal_listener() -> Listener:
     Thinking is wrapped in `<thinking>` / `</thinking>` as it streams; a
     completed LLM message gets a trailing newline; text already printed via
     live-update deltas is not re-printed when the final Event arrives; the
-    human's own events are not echoed; tool-call increments are not rendered
-    live (the model's argument stream is not useful to watch
-    character-by-character; the final `tool_call` Event is what the user
-    sees); an interrupted or failed model turn is reported.
+    human's own events are not echoed; each completed tool call is shown by
+    name; an interrupted or failed model turn is reported.
     """
     seen: set[str] = set()
     thinking_open = False
@@ -78,6 +84,8 @@ def terminal_listener() -> Listener:
                         say("</thinking>")
                         thinking_open = False
                     say("\n")
+            elif item.content and isinstance(call := item.content[0], ToolCall):
+                say(f"\n[tool: {call.tool}]\n")
             elif item.kind == "turn_end":
                 reason = item.meta.get("reason")
                 if reason == "cancelled":
@@ -108,13 +116,23 @@ async def main() -> None:
     if not os.environ.get("OPENROUTER_API_KEY"):
         sys.exit("OPENROUTER_API_KEY is not set.")
     engine = LitellmInferEngine(models=DEFAULT_MODELS)
+    runner = Runner(Path.cwd())
+    tools = toolbox((CALCULATOR, CLOCK))
     participant = LlmParticipant(
-        engine=engine,
-        render=render,
-        name=ASSISTANT,
-        model="claude",
-        knobs=Knobs(think=Effort.MEDIUM, max_output=8192),
-        system_prompt="You are a helpful assistant in a terminal chat. Be concise.",
+        engine,
+        ASSISTANT,
+        runner,
+        tools,
+        {
+            "example": Mode(
+                "Example",
+                tuple(tools),
+                system_prompt="You are a helpful assistant in a terminal chat. Be concise.",
+            ),
+        },
+        tuple(DEFAULT_MODELS),
+        Settings("claude", "example", Knobs(think=Effort.MEDIUM, max_output=8192)),
+        catalogue=engine.catalogue,
     )
 
     loop = asyncio.get_running_loop()
@@ -175,6 +193,8 @@ async def main() -> None:
         await theatre.run()
     except EOFError:
         pass
+    finally:
+        await runner.close()
 
 
 if __name__ == "__main__":

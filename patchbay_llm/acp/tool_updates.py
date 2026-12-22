@@ -61,8 +61,8 @@ class _View:
     last_snapshot: float = field(default_factory=monotonic)
 
 
-class AcpTools:
-    """Project execution independently of model results, which may arrive early."""
+class ToolUpdates:
+    """Project tool execution for ACP clients independently of model results."""
 
     def __init__(self) -> None:
         self._views: dict[str, _View] = {}

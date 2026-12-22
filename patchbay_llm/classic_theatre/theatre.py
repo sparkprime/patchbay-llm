@@ -34,29 +34,76 @@ failure is a fact about the participant, not a reason to stop arbitrating.
 
 import asyncio
 from time import time
-from typing import AsyncGenerator, Awaitable, Callable, Mapping, Union
+from typing import Any, AsyncGenerator, Awaitable, Callable, Literal, Mapping, Union
 
-from patchbay_llm.classic_theatre.conversation import (
-    ASSISTANT,
-    HUMAN,
-    Conversation,
-    ParticipantName,
-    append_event,
-    turn_at,
-    turn_end,
-)
 from patchbay_llm.events import Event, Stop, new_id
 from patchbay_llm.freeze import event_kind, join_partial
 from patchbay_llm.live_updates import LiveUpdate
 from patchbay_llm.participants import Participant
 
-__all__ = ["Theatre", "Item", "Listener"]
+__all__ = [
+    "Theatre",
+    "Item",
+    "Listener",
+    "Conversation",
+    "ParticipantName",
+    "HUMAN",
+    "ASSISTANT",
+    "CONTENT_KINDS",
+    "turn_at",
+    "turn_end",
+]
 
 Item = Union[Event, LiveUpdate]
 """Everything a participant can stream while it holds the floor."""
 
 Listener = Callable[[Item], Awaitable[None]]
 """Receives every absorbed item -- Events and LiveUpdates alike, in order."""
+
+
+Conversation = tuple[Event, ...]
+
+ParticipantName = Literal["human", "assistant"]
+HUMAN: ParticipantName = "human"
+ASSISTANT: ParticipantName = "assistant"
+
+CONTENT_KINDS = ("message", "thought", "tool_call", "tool_result")
+
+
+def turn_at(state: Conversation) -> ParticipantName:
+    """Two-party strict alternation.
+
+    The next participant is whoever did *not* author the most recent content
+    event or ``turn_end``.  An empty state is the human's turn (the human
+    always speaks first).  ``turn_end`` is the explicit handoff signal; absent
+    one, the last author of a content event is the speaker whose turn just
+    ended -- both collapse to the same answer under strict alternation.
+    """
+    for e in reversed(state):
+        if e.kind == "turn_end" or e.kind in CONTENT_KINDS:
+            assert e.author is not None
+            return ASSISTANT if e.author == HUMAN else HUMAN
+    return HUMAN
+
+
+def turn_end(
+    participant: ParticipantName, reason: str = "relinquished", **meta: Any
+) -> Event:
+    """A ``turn_end`` event: ``participant`` relinquished the floor for ``reason``.
+
+    ``meta.reason`` is one of ``relinquished`` (the participant chose to
+    stop), ``cancelled`` (the theatre cut it off), ``cap`` (a limit was hit),
+    or ``error``.  Extra `meta` keywords ride alongside -- e.g. the theatre
+    records what a failed participant raised as ``error=<detail>``.
+    """
+    return Event(
+        id=new_id(),
+        timestamp=time(),
+        kind="turn_end",
+        author=participant,
+        meta={"reason": reason, **meta},
+        complete=True,
+    )
 
 
 def _truncated_event(updates: list[LiveUpdate], author: str) -> Event:
@@ -124,8 +171,7 @@ class Theatre:
 
     def change_config(self, key: str, value: str) -> None:
         """Record a session setting; the next turn sees the updated journal."""
-        self.state = append_event(
-            self.state,
+        self.state += (
             Event(
                 new_id(),
                 time(),
@@ -150,7 +196,7 @@ class Theatre:
     async def _absorb(self, item: Item) -> None:
         """Journal an Event, then forward the item to the listener."""
         if isinstance(item, Event):
-            self.state = append_event(self.state, item)
+            self.state += (item,)
         await self._listener(item)
 
     async def _assistant_turn(self) -> None:

@@ -1,16 +1,20 @@
-"""Contract tests for ``participants.llm`` -- accumulate and LlmParticipant.
+"""The classic LLM participant, with a stub inference engine."""
 
-No model, no network, no journal, no real engine -- exactly the modularity
-claim a standalone test is supposed to demonstrate: ``accumulate`` is
-exercised with nothing but a synthetic ``Delta`` sequence, and
-``LlmParticipant.act`` with a stub ``InferEngine``.
-"""
-
-from typing import AsyncIterator, Sequence
+from decimal import Decimal
+from pathlib import Path
+from typing import AsyncIterator
 
 import pytest
 
-from patchbay_llm.events import Event, ToolCall
+from patchbay_llm.classic_theatre.participant_llm import (
+    LlmParticipant,
+    Mode,
+    Settings,
+    accumulate,
+)
+from patchbay_llm.classic_theatre.theatre import HUMAN, turn_end
+from patchbay_llm.events import Event, ToolCall, ToolResult, new_id
+from patchbay_llm.infer_engine.catalogue import Catalogue, Facts
 from patchbay_llm.infer_engine.delta import (
     CallDelta,
     Delta,
@@ -26,7 +30,7 @@ from patchbay_llm.infer_engine.prompt import Media, Message, Prompt
 from patchbay_llm.infer_engine.request import Request
 from patchbay_llm.infer_engine.stream import StreamContractError
 from patchbay_llm.live_updates import LiveUpdate, MessageUpdate, ToolCallUpdate
-from patchbay_llm.participants.llm import LlmParticipant, accumulate
+from patchbay_llm.tools.runner import Runner
 
 AUTHOR = "assistant"
 
@@ -174,7 +178,7 @@ async def test_tool_call_chunk_carries_call_id_tool_args() -> None:
     assert u.args == '{"x":1}'
 
 
-# ── LlmParticipant: constructor-injected, one call per step ─────────────────
+# ── LlmParticipant: requests and replies ─────────────────
 
 
 class _StubEngine(InferEngine):
@@ -189,72 +193,40 @@ class _StubEngine(InferEngine):
         return _stream(self._deltas)
 
 
-def _render(
-    state: Sequence[Event], llm_author: str, system_prompt: str | None = None
-) -> Prompt:
-    """A fake render: ignores state, returns a fixed one-message prompt."""
-    del state, llm_author, system_prompt
-    return Prompt(messages=(Message("user", (Media("text/plain", b"hi"),)),))
+def _participant(
+    engine: InferEngine, *, system_prompt: str = "", catalogue: Catalogue | None = None
+) -> LlmParticipant:
+    return LlmParticipant(
+        engine,
+        AUTHOR,
+        Runner(Path.cwd()),
+        {},
+        {"chat": Mode("Chat", (), system_prompt)},
+        ("claude",),
+        Settings("claude", "chat"),
+        catalogue=catalogue,
+    )
 
 
 async def test_act_renders_state_and_calls_the_engine() -> None:
-    """``act`` renders state into a prompt and passes it to the engine."""
+    """``act`` sends the journal and system prompt as an inference request."""
     engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
-    participant = LlmParticipant(
-        engine=engine, render=_render, name=AUTHOR, model="claude"
-    )
-    _ = [item async for item in participant.act(())]
+    participant = _participant(engine, system_prompt="Be brief.")
+    message = Media("text/plain", b"hi")
+    history = (Event(new_id(), 0, "message", HUMAN, (message,)),)
+    _ = [item async for item in participant.act(history)]
     assert len(engine.requests) == 1
     assert engine.requests[0].model == "claude"
-    assert engine.requests[0].prompt == _render((), AUTHOR)
-
-
-async def test_act_passes_system_prompt_to_render() -> None:
-    """``act`` hands the configured system prompt to ``render``."""
-    seen: list[tuple[str, str | None]] = []
-
-    def render(
-        state: Sequence[Event], llm_author: str, system_prompt: str | None
-    ) -> Prompt:
-        seen.append((llm_author, system_prompt))
-        return _render(state, llm_author)
-
-    engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
-    participant = LlmParticipant(
-        engine=engine,
-        render=render,
-        name=AUTHOR,
-        model="claude",
-        system_prompt="Be brief.",
+    assert engine.requests[0].prompt == Prompt(
+        directives=(Media("text/plain", b"Be brief."),),
+        messages=(Message("user", (message,)),),
     )
-    _ = [item async for item in participant.act(())]
-    assert seen == [(AUTHOR, "Be brief.")]
-
-
-async def test_system_prompt_defaults_to_none() -> None:
-    """With no ``system_prompt``, ``render`` is handed ``None``."""
-    seen: list[str | None] = []
-
-    def render(
-        state: Sequence[Event], llm_author: str, system_prompt: str | None
-    ) -> Prompt:
-        seen.append(system_prompt)
-        return _render(state, llm_author)
-
-    engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
-    participant = LlmParticipant(
-        engine=engine, render=render, name=AUTHOR, model="claude"
-    )
-    _ = [item async for item in participant.act(())]
-    assert seen == [None]
 
 
 async def test_act_leaves_the_ordinary_turn_end_to_the_theatre() -> None:
     """A reply that ended on its own yields no turn_end: the theatre adds it."""
     engine = _StubEngine([TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.END, _usage())])
-    participant = LlmParticipant(
-        engine=engine, render=_render, name=AUTHOR, model="claude"
-    )
+    participant = _participant(engine)
     items = [item async for item in participant.act(())]
     assert not [i for i in items if isinstance(i, Event) and i.kind == "turn_end"]
 
@@ -264,9 +236,7 @@ async def test_act_reports_a_truncated_reply_in_the_usage_event() -> None:
     engine = _StubEngine(
         [TextDelta(0, "hi"), SlotEnd(0), Finish(Stop.LENGTH, _usage())]
     )
-    participant = LlmParticipant(
-        engine=engine, render=_render, name=AUTHOR, model="claude"
-    )
+    participant = _participant(engine)
     items = [item async for item in participant.act(())]
     usage = [i for i in items if isinstance(i, Event) and i.kind == "usage"]
     assert usage[0].meta["stop"] is Stop.LENGTH
@@ -277,9 +247,7 @@ async def test_act_yields_live_updates_before_the_final_event() -> None:
     engine = _StubEngine(
         [TextDelta(0, "hello"), SlotEnd(0), Finish(Stop.END, _usage())]
     )
-    participant = LlmParticipant(
-        engine=engine, render=_render, name=AUTHOR, model="claude"
-    )
+    participant = _participant(engine)
     items = [item async for item in participant.act(())]
     kinds = [type(i).__name__ for i in items]
     assert kinds == ["MessageUpdate", "Event", "Event"]
@@ -287,3 +255,101 @@ async def test_act_yields_live_updates_before_the_final_event() -> None:
     message_event, usage_event = (i for i in items if isinstance(i, Event))
     assert message_event.kind == "message"
     assert usage_event.kind == "usage"
+
+
+class _CompactionCatalogue(Catalogue):
+    """Count bytes as tokens for deterministic compaction thresholds."""
+
+    def facts(self, model: str) -> Facts:
+        return Facts(model, 4096, 256, 0, 0, {}, ())
+
+    def price(self, usage: Usage) -> Decimal:
+        raise AssertionError("compaction doesn't need prices")
+
+    def measure(self, prompt: Prompt, model: str) -> int:
+        return sum(len(part.data) for part in _media(prompt))
+
+
+def _media(prompt: Prompt) -> list[Media]:
+    return [
+        part
+        for parts in (
+            prompt.directives,
+            *(message.parts for message in prompt.messages),
+        )
+        for part in parts
+        if isinstance(part, Media)
+    ]
+
+
+async def test_compaction_reuses_then_advances_the_participants_prefix() -> None:
+    """Keep the open tool exchange verbatim and summarize from the previous view."""
+    engine = _StubEngine(
+        [TextDelta(0, "memory"), SlotEnd(0), Finish(Stop.END, _usage())]
+    )
+    participant = _participant(
+        engine,
+        system_prompt="Be brief.",
+        catalogue=_CompactionCatalogue(),
+    )
+    old = Media("text/plain", b"a" * 3100)
+    current = Media("text/plain", b"b" * 400)
+    history = (
+        Event(new_id(), 0, "message", HUMAN, (old,)),
+        turn_end(AUTHOR),
+        Event(new_id(), 0, "message", HUMAN, (current,)),
+    )
+    items = [item async for item in participant.act(history)]
+    assert len(engine.requests) == 2
+    first_summary = engine.requests[0]
+    first_request = engine.requests[1]
+    assert old in _media(first_summary.prompt)
+    assert current not in _media(first_summary.prompt)
+    assert old not in _media(first_request.prompt)
+    assert current in _media(first_request.prompt)
+    assert first_request.prompt.directives == (Media("text/plain", b"Be brief."),)
+    assert [item.kind for item in items if isinstance(item, Event)] == [
+        "message",
+        "usage",
+    ]
+
+    call = ToolCall("call", "lookup", {})
+    result = ToolResult(call.id, (Media("text/plain", b"result"),))
+    in_progress = history + (
+        Event(new_id(), 0, "tool_call", AUTHOR, (call,)),
+        Event(new_id(), 0, "tool_result", AUTHOR, (result,)),
+    )
+    _ = [item async for item in participant.act(in_progress)]
+    assert len(engine.requests) == 3
+    assert engine.requests[-1].prompt.messages[:2] == first_request.prompt.messages
+    assert engine.requests[-1].prompt.messages[-2:] == (
+        Message("llm", (call,)),
+        Message("user", (result,)),
+    )
+
+    latest = Media("text/plain", b"d" * 400)
+    next_turn = in_progress + (
+        Event(new_id(), 0, "message", AUTHOR, (Media("text/plain", b"c" * 2800),)),
+        turn_end(AUTHOR),
+        Event(new_id(), 0, "message", HUMAN, (latest,)),
+    )
+    _ = [item async for item in participant.act(next_turn)]
+    assert len(engine.requests) == 5
+    second_summary = engine.requests[3]
+    second_request = engine.requests[4]
+    source = _media(second_summary.prompt)
+    assert first_request.prompt.messages[0].parts[0] in source
+    assert current in source
+    assert old not in source and latest not in source
+    assert second_request.prompt.messages[1:] == (Message("user", (latest,)),)
+    assert next_turn[0].content == (old,)
+
+    _ = [item async for item in participant.act(history)]
+    assert len(engine.requests) == 6
+    assert engine.requests[-1].prompt == Prompt(
+        directives=(Media("text/plain", b"Be brief."),),
+        messages=(Message("user", (old,)), Message("user", (current,))),
+    )
+    _ = [item async for item in participant.act(next_turn)]
+    assert len(engine.requests) == 7
+    assert engine.requests[-1].prompt == second_request.prompt

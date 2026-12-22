@@ -34,3 +34,6 @@ parameter schema) with an async generator in a `ToolDef`. The session `Runner`
 handles output limits, optional log files, and foreground timeouts for that
 tool as well. Tools can yield text, bytes, or `Media` attachments. Register
 `job_tools(runner)` to give the model tools for waiting on or stopping jobs.
+When using `run_acp_stdio`, pass the regular tools and select which modes get
+those job controls with `job_control_modes`. The helper creates the runner
+and binds the job controls for each ACP session.

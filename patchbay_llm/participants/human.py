@@ -8,11 +8,6 @@ event: one line, one turn, under the strict alternation of a classic
 theatre.  It yields no `turn_end`: the theatre journals the ordinary one
 when `act` returns.
 
-The `message` kind is the classic theatre's convention (see
-:mod:`patchbay_llm.classic_theatre.conversation`); it is minted here rather
-than imported so that participants stay independent of any theatre module --
-the same way :mod:`patchbay_llm.participants.llm` mints its own.
-
 An end of input is the `source` raising (``EOFError`` is the
 convention), which propagates out of `act` and ends the theatre's run:
 input running out is not the human's turn, so it is not journalled.

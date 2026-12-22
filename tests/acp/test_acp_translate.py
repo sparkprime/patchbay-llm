@@ -1,12 +1,10 @@
 """Contract tests for ACP translation helpers."""
 
-from patchbay_llm.classic_theatre.acp_server import (
-    _event_to_acp,  # pyright: ignore[reportPrivateUsage]
-)
-from patchbay_llm.classic_theatre.acp_server import (
+from patchbay_llm.acp.server import _event_to_acp  # pyright: ignore[reportPrivateUsage]
+from patchbay_llm.acp.server import (
     _live_update_to_acp,  # pyright: ignore[reportPrivateUsage]
 )
-from patchbay_llm.classic_theatre.conversation import ASSISTANT, HUMAN
+from patchbay_llm.classic_theatre.theatre import ASSISTANT, HUMAN
 from patchbay_llm.events import Event, EventId, Media, new_id
 from patchbay_llm.live_updates import (
     MessageUpdate,
